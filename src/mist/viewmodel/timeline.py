@@ -158,6 +158,16 @@ class TimelineViewModel(BaseViewModel):
         return None
 
     @property
+    def target_note_id(self) -> str | None:
+        """Effective note ID for actions (unwraps pure renotes to the original note)."""
+        item = self.selected_note
+        if item is None:
+            return None
+        if item.is_pure_renote and item.renote is not None:
+            return item.renote.note_id
+        return item.note_id
+
+    @property
     def selected_index(self) -> int | None:
         if self._selected_note_id is None:
             return None
@@ -260,6 +270,35 @@ class TimelineViewModel(BaseViewModel):
             self.select_note(self._items[0].note_id)
         elif idx > 0:
             self.select_note(self._items[idx - 1].note_id)
+
+    async def renote_selected(self) -> bool:
+        target_id = self.target_note_id
+        if target_id is None:
+            self._notify_error(ErrorCode.NOT_FOUND)
+            return False
+        try:
+            await self._model.renote(target_id)
+            self._notify_info("timeline.renote_success")
+            return True
+        except MistError as exc:
+            self._notify_exception(exc)
+            return False
+
+    async def react_selected(self, reaction: str) -> bool:
+        target_id = self.target_note_id
+        if target_id is None:
+            self._notify_error(ErrorCode.NOT_FOUND)
+            return False
+        return await self.react_to_note(target_id, reaction)
+
+    async def react_to_note(self, note_id: str, reaction: str) -> bool:
+        try:
+            await self._model.react_to_note(note_id, reaction)
+            self._notify_info("timeline.reaction_success", reaction=reaction)
+            return True
+        except MistError as exc:
+            self._notify_exception(exc)
+            return False
 
     def _rebuild_items(self) -> None:
         raw_notes = self._model.note_store.get_timeline_notes(

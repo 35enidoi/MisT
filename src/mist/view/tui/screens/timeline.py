@@ -24,16 +24,22 @@ from mist.viewmodel.timeline import TimelineViewModel
 
 
 class TimelineScreen(Screen[None]):
-    """Main timeline screen: scrollable note list + selected note detail panel."""
+    """Main timeline screen: scrollable note list + selected note detail & actions."""
 
     BINDINGS = [
         Binding("r", "refresh_tl", "Refresh"),
         Binding("m", "load_more", "More"),
+        Binding("n", "new_note", "Post"),
+        Binding("f", "open_notifications", "Notif"),
         Binding("c", "open_config", "Config"),
-        Binding("1", "tl_htl", "HTL"),
-        Binding("2", "tl_ltl", "LTL"),
-        Binding("3", "tl_stl", "STL"),
-        Binding("4", "tl_gtl", "GTL"),
+        Binding("b", "renote_selected", "RN", show=False),
+        Binding("e", "react_selected", "React", show=False),
+        Binding("a", "reply_selected", "Reply", show=False),
+        Binding("u", "quote_selected", "Quote", show=False),
+        Binding("1", "tl_htl", "HTL", show=False),
+        Binding("2", "tl_ltl", "LTL", show=False),
+        Binding("3", "tl_stl", "STL", show=False),
+        Binding("4", "tl_gtl", "GTL", show=False),
         Binding("j", "cursor_down", "Next", show=False),
         Binding("k", "cursor_up", "Prev", show=False),
         Binding("q", "quit_app", "Quit"),
@@ -51,7 +57,7 @@ class TimelineScreen(Screen[None]):
     }
     #tl-toolbar Button {
         margin-right: 1;
-        min-width: 7;
+        min-width: 6;
     }
     #tl-status {
         height: 1;
@@ -73,8 +79,22 @@ class TimelineScreen(Screen[None]):
         padding: 2;
         color: $text-muted;
     }
-    #note-detail-pane {
+    #note-detail-column {
         width: 55%;
+        height: 1fr;
+    }
+    #note-actions-bar {
+        height: auto;
+        padding: 0 1;
+        background: $surface;
+        border-bottom: solid $panel;
+    }
+    #note-actions-bar Button {
+        margin-right: 1;
+        min-width: 7;
+    }
+    #note-detail-pane {
+        height: 1fr;
         padding: 1 2;
     }
     """
@@ -85,12 +105,18 @@ class TimelineScreen(Screen[None]):
         translator: Translator,
         *,
         on_open_config: Callable[[], None],
+        on_open_create_note: Callable[[str | None, str | None], None],
+        on_open_reaction_select: Callable[[str], None],
+        on_open_notifications: Callable[[], None],
         auto_load: bool = True,
     ) -> None:
         super().__init__()
         self._vm = vm
         self._translator = translator
         self._on_open_config = on_open_config
+        self._on_open_create_note = on_open_create_note
+        self._on_open_reaction_select = on_open_reaction_select
+        self._on_open_notifications = on_open_notifications
         self._auto_load = auto_load
         self._unsub: Callable[[], None] | None = None
         self._rendered_note_signature: tuple[tuple[str, int, str | None], ...] = ()
@@ -105,6 +131,8 @@ class TimelineScreen(Screen[None]):
             yield Button("GTL", id="btn-tl-GTL")
             yield Button(self._translator.t("timeline.refresh"), id="btn-refresh", variant="primary")
             yield Button(self._translator.t("timeline.load_more"), id="btn-load-more")
+            yield Button(self._translator.t("timeline.new_note"), id="btn-new-note", variant="success")
+            yield Button(self._translator.t("timeline.notifications"), id="btn-notifications")
             yield Button(self._translator.t("timeline.config"), id="btn-config")
         yield Static("", id="tl-status", markup=False)
         with Horizontal(id="tl-body"):
@@ -115,7 +143,13 @@ class TimelineScreen(Screen[None]):
                     markup=False,
                 )
                 yield ListView(id="note-list")
-            yield NoteDetailPanel(self._translator, id="note-detail-pane")
+            with Vertical(id="note-detail-column"):
+                with Horizontal(id="note-actions-bar"):
+                    yield Button(self._translator.t("timeline.action_renote"), id="btn-act-rn")
+                    yield Button(self._translator.t("timeline.action_react"), id="btn-act-react")
+                    yield Button(self._translator.t("timeline.action_reply"), id="btn-act-reply")
+                    yield Button(self._translator.t("timeline.action_quote"), id="btn-act-quote")
+                yield NoteDetailPanel(self._translator, id="note-detail-pane")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -138,7 +172,15 @@ class TimelineScreen(Screen[None]):
     def refresh_translations(self) -> None:
         self.query_one("#btn-refresh", Button).label = self._translator.t("timeline.refresh")
         self.query_one("#btn-load-more", Button).label = self._translator.t("timeline.load_more")
+        self.query_one("#btn-new-note", Button).label = self._translator.t("timeline.new_note")
+        self.query_one("#btn-notifications", Button).label = self._translator.t(
+            "timeline.notifications"
+        )
         self.query_one("#btn-config", Button).label = self._translator.t("timeline.config")
+        self.query_one("#btn-act-rn", Button).label = self._translator.t("timeline.action_renote")
+        self.query_one("#btn-act-react", Button).label = self._translator.t("timeline.action_react")
+        self.query_one("#btn-act-reply", Button).label = self._translator.t("timeline.action_reply")
+        self.query_one("#btn-act-quote", Button).label = self._translator.t("timeline.action_quote")
         self.query_one("#note-list-empty", Static).update(self._translator.t("timeline.empty"))
         self.query_one("#note-detail-pane", NoteDetailPanel).refresh_translations()
         self._render_chrome()
@@ -182,6 +224,10 @@ class TimelineScreen(Screen[None]):
             lock_prefix = "" if self._vm.can_select_timeline(tl) else "🔒"
             btn.label = f"{lock_prefix}{tl.value}"
 
+        has_target = self._vm.target_note_id is not None
+        for act_id in ("#btn-act-rn", "#btn-act-react", "#btn-act-reply", "#btn-act-quote"):
+            self.query_one(act_id, Button).disabled = not has_target
+
         self.query_one("#note-detail-pane", NoteDetailPanel).show_note(self._vm.selected_note)
 
     async def _sync_note_list(self, *, force: bool = False) -> None:
@@ -218,6 +264,9 @@ class TimelineScreen(Screen[None]):
                 list_view.index = idx
             finally:
                 self._syncing_list = False
+        has_target = self._vm.target_note_id is not None
+        for act_id in ("#btn-act-rn", "#btn-act-react", "#btn-act-reply", "#btn-act-quote"):
+            self.query_one(act_id, Button).disabled = not has_target
         self.query_one("#note-detail-pane", NoteDetailPanel).show_note(self._vm.selected_note)
 
     def on_list_view_highlighted(self, event: ListView.Highlighted) -> None:
@@ -236,8 +285,20 @@ class TimelineScreen(Screen[None]):
             self.action_refresh_tl()
         elif btn_id == "btn-load-more":
             self.action_load_more()
+        elif btn_id == "btn-new-note":
+            self.action_new_note()
+        elif btn_id == "btn-notifications":
+            self.action_open_notifications()
         elif btn_id == "btn-config":
             self.action_open_config()
+        elif btn_id == "btn-act-rn":
+            self.action_renote_selected()
+        elif btn_id == "btn-act-react":
+            self.action_react_selected()
+        elif btn_id == "btn-act-reply":
+            self.action_reply_selected()
+        elif btn_id == "btn-act-quote":
+            self.action_quote_selected()
         elif btn_id.startswith("btn-tl-"):
             raw = btn_id.removeprefix("btn-tl-")
             try:
@@ -252,8 +313,32 @@ class TimelineScreen(Screen[None]):
     def action_load_more(self) -> None:
         self.run_worker(self._vm.load_more, exclusive=True, group="tl_fetch")
 
+    def action_new_note(self) -> None:
+        self._on_open_create_note(None, None)
+
+    def action_open_notifications(self) -> None:
+        self._on_open_notifications()
+
     def action_open_config(self) -> None:
         self._on_open_config()
+
+    def action_renote_selected(self) -> None:
+        self.run_worker(self._vm.renote_selected, exclusive=True, group="tl_act")
+
+    def action_react_selected(self) -> None:
+        target = self._vm.target_note_id
+        if target is not None:
+            self._on_open_reaction_select(target)
+
+    def action_reply_selected(self) -> None:
+        target = self._vm.target_note_id
+        if target is not None:
+            self._on_open_create_note(target, None)
+
+    def action_quote_selected(self) -> None:
+        target = self._vm.target_note_id
+        if target is not None:
+            self._on_open_create_note(None, target)
 
     def action_tl_htl(self) -> None:
         self.run_worker(partial(self._vm.switch_timeline, TimelineType.HOME), exclusive=True, group="tl_fetch")

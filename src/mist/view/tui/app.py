@@ -1,4 +1,4 @@
-"""Root Textual Application wiring ViewModels, Translator, and TUI Screens."""
+"""Root Textual Application wiring all ViewModels, Translator, and TUI Screens."""
 
 from __future__ import annotations
 
@@ -9,8 +9,14 @@ from textual.app import App
 from mist.i18n.translator import Translator
 from mist.model.app_model import AppModel
 from mist.view.tui.screens.config import ConfigScreen, _try_open_browser
+from mist.view.tui.screens.create_note import CreateNoteScreen
+from mist.view.tui.screens.notification import NotificationScreen
+from mist.view.tui.screens.reaction_select import ReactionSelectScreen
 from mist.view.tui.screens.timeline import TimelineScreen
 from mist.viewmodel.config import ConfigViewModel
+from mist.viewmodel.create_note import CreateNoteViewModel
+from mist.viewmodel.notification import NotificationViewModel
+from mist.viewmodel.reaction_select import ReactionSelectMode, ReactionSelectViewModel
 from mist.viewmodel.timeline import TimelineViewModel
 
 TUI_FRONTEND_NAME = "tui"
@@ -33,6 +39,9 @@ class MistTuiApp(App[None]):
         self.model = model if model is not None else AppModel()
         self.timeline_vm = TimelineViewModel(self.model)
         self.config_vm = ConfigViewModel(self.model)
+        self.create_note_vm = CreateNoteViewModel(self.model)
+        self.reaction_vm = ReactionSelectViewModel(self.model)
+        self.notification_vm = NotificationViewModel(self.model)
         self.translator = Translator(lang=self.model.config.lang)
         self._auto_load_timeline = auto_load_timeline
         self._open_browser = open_browser
@@ -51,6 +60,9 @@ class MistTuiApp(App[None]):
             self.timeline_vm,
             self.translator,
             on_open_config=self.open_config_screen,
+            on_open_create_note=self.open_create_note_screen,
+            on_open_reaction_select=self.open_note_reaction_screen,
+            on_open_notifications=self.open_notification_screen,
             auto_load=self._auto_load_timeline,
         )
         await self.push_screen(self._timeline_screen)
@@ -59,6 +71,9 @@ class MistTuiApp(App[None]):
     async def on_unmount(self) -> None:
         self.timeline_vm.dispose()
         self.config_vm.dispose()
+        self.create_note_vm.dispose()
+        self.reaction_vm.dispose()
+        self.notification_vm.dispose()
         await self.model.aclose()
 
     def open_config_screen(self) -> None:
@@ -67,7 +82,52 @@ class MistTuiApp(App[None]):
             self.translator,
             on_language_changed=self._apply_language,
             on_theme_changed=self._apply_theme,
+            on_open_deck_picker=self.open_deck_emoji_picker,
             open_browser=self._open_browser,
+        )
+        self.push_screen(screen)
+
+    def open_create_note_screen(
+        self,
+        reply_id: str | None = None,
+        renote_id: str | None = None,
+    ) -> None:
+        if reply_id is not None or renote_id is not None:
+            self.create_note_vm.set_reply_target(reply_id)
+            self.create_note_vm.set_renote_target(renote_id)
+        screen = CreateNoteScreen(
+            self.create_note_vm,
+            self.translator,
+            on_open_emoji_picker=self.open_draft_emoji_picker,
+        )
+        self.push_screen(screen)
+
+    def open_note_reaction_screen(self, note_id: str) -> None:
+        self.reaction_vm.configure(ReactionSelectMode.REACT_NOTE, target_note_id=note_id)
+        screen = ReactionSelectScreen(self.reaction_vm, self.translator)
+        self.push_screen(screen)
+
+    def open_deck_emoji_picker(self) -> None:
+        self.reaction_vm.configure(ReactionSelectMode.ADD_TO_DECK)
+        screen = ReactionSelectScreen(self.reaction_vm, self.translator)
+        self.push_screen(screen)
+
+    def open_draft_emoji_picker(self) -> None:
+        self.reaction_vm.configure(ReactionSelectMode.INSERT_EMOJI)
+        screen = ReactionSelectScreen(
+            self.reaction_vm,
+            self.translator,
+            on_completed=self.create_note_vm.insert_emoji,
+        )
+        self.push_screen(screen)
+
+    def open_notification_screen(self) -> None:
+        screen = NotificationScreen(
+            self.notification_vm,
+            self.translator,
+            on_react_note=self.open_note_reaction_screen,
+            on_reply_note=lambda nid: self.open_create_note_screen(reply_id=nid),
+            on_quote_note=lambda nid: self.open_create_note_screen(renote_id=nid),
         )
         self.push_screen(screen)
 

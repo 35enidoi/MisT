@@ -71,6 +71,11 @@ class ConfigViewModel(BaseViewModel):
     def is_busy(self) -> bool:
         return self._is_busy
 
+    @property
+    def reaction_deck(self) -> list[str]:
+        account = self._model.current_account
+        return list(account.reaction_deck) if account is not None else []
+
     async def connect_instance(self, instance: str) -> bool:
         self._is_busy = True
         self._notify_state_changed("busy")
@@ -209,6 +214,24 @@ class ConfigViewModel(BaseViewModel):
         try:
             self._model.config.save_frontend_config(frontend, data)
             self._notify_info("config.frontend_config_saved", frontend=frontend)
+            return True
+        except MistError as exc:
+            self._notify_exception(exc)
+            return False
+
+    def add_reaction_to_deck(self, reaction: str) -> bool:
+        try:
+            self._model.add_reaction_to_deck(reaction)
+            self._notify_info("config.deck_added", reaction=reaction)
+            return True
+        except MistError as exc:
+            self._notify_exception(exc)
+            return False
+
+    def remove_reaction_from_deck(self, reaction: str) -> bool:
+        try:
+            self._model.remove_reaction_from_deck(reaction)
+            self._notify_info("config.deck_removed", reaction=reaction)
             return True
         except MistError as exc:
             self._notify_exception(exc)

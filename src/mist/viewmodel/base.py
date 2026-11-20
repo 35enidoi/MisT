@@ -34,7 +34,20 @@ class InfoFeedbackEvent:
     params: dict[str, Any] = field(default_factory=dict)
 
 
-ViewModelEvent = StateChangedEvent | ErrorFeedbackEvent | InfoFeedbackEvent
+@dataclass(frozen=True, slots=True)
+class ActionCompletedEvent:
+    """Signals completion of a flow so the View can decide navigation/modal closing."""
+
+    action: str
+    payload: dict[str, Any] = field(default_factory=dict)
+
+
+ViewModelEvent = (
+    StateChangedEvent
+    | ErrorFeedbackEvent
+    | InfoFeedbackEvent
+    | ActionCompletedEvent
+)
 
 
 class BaseViewModel:
@@ -66,6 +79,9 @@ class BaseViewModel:
 
     def _notify_info(self, code: str, **params: Any) -> None:
         self.events.emit(InfoFeedbackEvent(code=code, params=params))
+
+    def _notify_action_completed(self, action: str, **payload: Any) -> None:
+        self.events.emit(ActionCompletedEvent(action=action, payload=payload))
 
     def _notify_error(
         self,

@@ -11,6 +11,7 @@ dependencies = [
     "asciimatics>=1.15.0",
     "httpx>=0.28.1",
     "misskey-py>=4.1.0",
+    "pillow>=13.0.0",
     "platformdirs>=4.14.8",
     "textual>=8.2.8",
 ]

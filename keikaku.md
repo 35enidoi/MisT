@@ -222,16 +222,16 @@ src/mist/
 ### Phase 2: 機能パリティ完成（旧 MisT の必須機能をすべて移植）
 > **ゴール**: [old_misskey_tui.py](./old_misskey_tui.py) から残したい機能をすべて新構成へ移植し、旧コード群を完全に削除できる状態にする。
 
-- [ ] **Step 2-1: ノート操作・作成機能の実装**
+- [x] **Step 2-1: ノート操作・作成機能の実装**
   - `api.py` にノート作成・RN・単体ノート取得を追加。
   - `CreateNoteViewModel`（CW・公開範囲・返信/引用・ランダム顔文字 `hug_punch`）＋ Textual ノート作成画面の実装。
-- [ ] **Step 2-2: 絵文字・リアクション・リアクションデッキの実装**
+- [x] **Step 2-2: 絵文字・リアクション・リアクションデッキの実装**
   - `api.py` に `/api/emojis`・`notes/reactions/create`、`store.py` に `EmojiStore`（インメモリ）を追加。
   - `ReactionSelectViewModel`（インクリメンタル検索・3用途の呼び出し元連携）＋ Textual 絵文字選択画面・デッキ管理の実装。
-- [ ] **Step 2-3: 通知機能の実装**
+- [x] **Step 2-3: 通知機能の実装**
   - `api.py` に `i/notifications`、`store.py` に `NotificationStore` を追加。
   - `NotificationViewModel`（種別フィルタ・対象ノートからのアクション）＋ Textual 通知画面の実装。
-- [ ] **Step 2-4: 周辺機能の仕上げと多言語辞書の拡充**
+- [x] **Step 2-4: 周辺機能の仕上げと多言語辞書の拡充**
   - インスタンスメタ情報・アイコン表示の実装（設定画面等）。
   - `ja.json` / `en.json` の全画面文言を整備。
 - [ ] **Step 2-5: 旧ファイル群の削除と整理**

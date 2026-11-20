@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import Literal
 
@@ -11,14 +12,17 @@ from mist.model.config import ConfigRepository
 from mist.model.domain import (
     DEFAULT_INSTANCE,
     AccountConfig,
+    Emoji,
     InstanceMeta,
     MiAuthSession,
     Note,
+    Notification,
     TimelineType,
     User,
+    Visibility,
     normalize_instance,
 )
-from mist.model.errors import ErrorCode, MistError
+from mist.model.errors import AuthRequiredError, ErrorCode, MistError
 from mist.model.events import EventDispatcher
 from mist.model.store import (
     EmojiStore,
@@ -30,6 +34,21 @@ from mist.model.store import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+_SHORTCODE_RE = re.compile(r"^[a-zA-Z0-9_+-]+(?:@[a-zA-Z0-9.-]+)?$")
+
+
+def format_reaction_value(raw: str) -> str:
+    """Ensure custom emoji names are wrapped in `:name:` while leaving Unicode emojis untouched."""
+    cleaned = raw.strip()
+    if not cleaned:
+        raise MistError(ErrorCode.VALIDATION_ERROR, "Reaction must not be empty")
+    if cleaned.startswith(":") and cleaned.endswith(":") and len(cleaned) > 2:
+        return cleaned
+    if _SHORTCODE_RE.match(cleaned):
+        return f":{cleaned}:"
+    return cleaned
 
 
 @dataclass(frozen=True, slots=True)
@@ -307,6 +326,103 @@ class AppModel:
             append=until_id is not None,
         )
         return self.note_store.get_timeline_notes(self._current_instance, timeline)
+
+    async def fetch_note(self, note_id: str) -> Note:
+        note = await self.api.get_note(
+            self._current_instance,
+            note_id,
+            token=self.current_token,
+        )
+        self.note_store.upsert_note(note)
+        return self.note_store.get_note(self._current_instance, note.id) or note
+
+    async def create_note(
+        self,
+        *,
+        text: str | None = None,
+        cw: str | None = None,
+        visibility: Visibility = Visibility.PUBLIC,
+        reply_id: str | None = None,
+        renote_id: str | None = None,
+    ) -> Note:
+        token = self._require_token()
+        created = await self.api.create_note(
+            self._current_instance,
+            token=token,
+            text=text,
+            cw=cw,
+            visibility=visibility,
+            reply_id=reply_id,
+            renote_id=renote_id,
+        )
+        self.note_store.upsert_note(created)
+        return created
+
+    async def renote(self, note_id: str) -> Note:
+        return await self.create_note(renote_id=note_id)
+
+    async def react_to_note(self, note_id: str, reaction: str) -> Note | None:
+        token = self._require_token()
+        formatted = format_reaction_value(reaction)
+        await self.api.create_reaction(
+            self._current_instance,
+            note_id,
+            formatted,
+            token=token,
+        )
+        existing = self.note_store.get_note(self._current_instance, note_id)
+        if existing is not None:
+            updated_reactions = dict(existing.reactions)
+            updated_reactions[formatted] = updated_reactions.get(formatted, 0) + 1
+            return self.note_store.update_note_reactions(
+                self._current_instance,
+                note_id,
+                updated_reactions,
+                my_reaction=formatted,
+                update_my_reaction=True,
+            )
+        return None
+
+    async def fetch_emojis(self) -> list[Emoji]:
+        emojis = await self.api.get_emojis(self._current_instance)
+        self.emoji_store.set_emojis(self._current_instance, emojis)
+        return self.emoji_store.get_emojis(self._current_instance)
+
+    async def fetch_notifications(self, *, limit: int = 50) -> list[Notification]:
+        token = self._require_token()
+        items = await self.api.get_notifications(
+            self._current_instance,
+            token=token,
+            limit=limit,
+        )
+        self.notification_store.set_notifications(self._current_instance, items)
+        return self.notification_store.get_notifications(self._current_instance)
+
+    def add_reaction_to_deck(self, reaction: str) -> list[str]:
+        account = self.current_account
+        if account is None:
+            raise AuthRequiredError("Managing reaction deck requires authentication")
+        formatted = format_reaction_value(reaction)
+        deck = list(account.reaction_deck)
+        if formatted not in deck:
+            deck.append(formatted)
+            self.config.update_account(account.account_id, reaction_deck=deck)
+        return deck
+
+    def remove_reaction_from_deck(self, reaction: str) -> list[str]:
+        account = self.current_account
+        if account is None:
+            raise AuthRequiredError("Managing reaction deck requires authentication")
+        deck = [item for item in account.reaction_deck if item != reaction]
+        if len(deck) != len(account.reaction_deck):
+            self.config.update_account(account.account_id, reaction_deck=deck)
+        return deck
+
+    def _require_token(self) -> str:
+        token = self.current_token
+        if not token:
+            raise AuthRequiredError()
+        return token
 
     async def aclose(self) -> None:
         await self.api.aclose()

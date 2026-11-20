@@ -15,6 +15,7 @@ from textual.widgets import Button, Footer, Header, Input, ListItem, ListView, S
 
 from mist.i18n.translator import Translator
 from mist.model.domain import AccountConfig
+from mist.view.tui.widgets.icon_widget import InstanceIconWidget
 from mist.viewmodel.base import (
     ErrorFeedbackEvent,
     InfoFeedbackEvent,
@@ -47,8 +48,17 @@ class _AccountListItem(ListItem):
         yield Static(self._label_text, markup=False)
 
 
+class _DeckListItem(ListItem):
+    def __init__(self, reaction: str) -> None:
+        super().__init__()
+        self.reaction = reaction
+
+    def compose(self) -> ComposeResult:
+        yield Static(self.reaction, markup=False)
+
+
 class ConfigScreen(Screen[None]):
-    """Settings screen: instance connection, accounts (token/MiAuth), language, and TUI theme."""
+    """Settings screen: instance info/icon, accounts, reaction deck, language, and TUI theme."""
 
     BINDINGS = [
         Binding("escape", "go_back", "Back"),
@@ -72,6 +82,17 @@ class ConfigScreen(Screen[None]):
         text-style: bold;
         margin-bottom: 1;
     }
+    #session-row {
+        height: auto;
+    }
+    #instance-icon {
+        width: 18;
+        height: auto;
+        margin-right: 2;
+    }
+    #session-summary {
+        width: 1fr;
+    }
     .form-row {
         height: auto;
         margin-top: 1;
@@ -83,7 +104,7 @@ class ConfigScreen(Screen[None]):
     .form-row Button {
         margin-right: 1;
     }
-    #account-list {
+    #account-list, #deck-list {
         height: 6;
         border: tall $panel;
         margin-bottom: 1;
@@ -101,6 +122,7 @@ class ConfigScreen(Screen[None]):
         *,
         on_language_changed: Callable[[str], None],
         on_theme_changed: Callable[[str], None],
+        on_open_deck_picker: Callable[[], None],
         open_browser: Callable[[str], None] = _try_open_browser,
     ) -> None:
         super().__init__()
@@ -108,9 +130,11 @@ class ConfigScreen(Screen[None]):
         self._translator = translator
         self._on_language_changed = on_language_changed
         self._on_theme_changed = on_theme_changed
+        self._on_open_deck_picker = on_open_deck_picker
         self._open_browser = open_browser
         self._unsub: Callable[[], None] | None = None
         self._selected_account_id: str | None = None
+        self._selected_deck_reaction: str | None = None
         self._suppress_select_events = False
 
     def compose(self) -> ComposeResult:
@@ -126,7 +150,9 @@ class ConfigScreen(Screen[None]):
                     classes="section-title",
                     markup=False,
                 )
-                yield Static("", id="session-summary", markup=False)
+                with Horizontal(id="session-row"):
+                    yield InstanceIconWidget("", id="instance-icon")
+                    yield Static("", id="session-summary", markup=False)
                 with Horizontal(classes="form-row"):
                     yield Button(
                         self._translator.t("config.refresh_meta"),
@@ -173,6 +199,35 @@ class ConfigScreen(Screen[None]):
                         variant="error",
                     )
                     yield Button(self._translator.t("config.logout"), id="btn-logout")
+
+            with Vertical(classes="config-section"):
+                yield Static(
+                    self._translator.t("config.section_deck"),
+                    id="lbl-sec-deck",
+                    classes="section-title",
+                    markup=False,
+                )
+                yield Static(
+                    self._translator.t("reaction.deck_empty"),
+                    id="deck-empty",
+                    markup=False,
+                )
+                yield ListView(id="deck-list")
+                with Horizontal(classes="form-row"):
+                    yield Input(
+                        placeholder=self._translator.t("config.deck_placeholder"),
+                        id="inp-deck-value",
+                    )
+                    yield Button(self._translator.t("config.deck_add"), id="btn-deck-add")
+                    yield Button(
+                        self._translator.t("config.deck_search_add"),
+                        id="btn-deck-search",
+                    )
+                    yield Button(
+                        self._translator.t("config.deck_remove"),
+                        id="btn-deck-remove",
+                        variant="error",
+                    )
 
             with Vertical(classes="config-section"):
                 yield Static(
@@ -249,11 +304,16 @@ class ConfigScreen(Screen[None]):
         self._unsub = self._vm.subscribe(self._on_vm_event)
         self._render_state()
         self.run_worker(self._rebuild_accounts, exclusive=True, group="acc_list")
+        self.run_worker(self._rebuild_deck, exclusive=True, group="deck_list")
 
     def on_unmount(self) -> None:
         if self._unsub is not None:
             self._unsub()
             self._unsub = None
+
+    def on_screen_resume(self) -> None:
+        self._render_state()
+        self.run_worker(self._rebuild_deck, exclusive=True, group="deck_list")
 
     def _on_vm_event(self, event: ViewModelEvent) -> None:
         if isinstance(event, StateChangedEvent):
@@ -261,8 +321,14 @@ class ConfigScreen(Screen[None]):
                 self._on_language_changed(self._vm.lang)
                 self._refresh_translations()
             self._render_state()
-            if event.scope in ("accounts_changed", "default_account_changed", "account_changed", "logged_out"):
+            if event.scope in (
+                "accounts_changed",
+                "default_account_changed",
+                "account_changed",
+                "logged_out",
+            ):
                 self.run_worker(self._rebuild_accounts, exclusive=True, group="acc_list")
+                self.run_worker(self._rebuild_deck, exclusive=True, group="deck_list")
         elif isinstance(event, ErrorFeedbackEvent):
             msg = self._translator.translate_error(event.code, event.params, event.detail)
             self.notify(msg, severity="error")
@@ -296,6 +362,13 @@ class ConfigScreen(Screen[None]):
             "config.account_delete"
         )
         self.query_one("#btn-logout", Button).label = self._translator.t("config.logout")
+        self.query_one("#lbl-sec-deck", Static).update(self._translator.t("config.section_deck"))
+        self.query_one("#deck-empty", Static).update(self._translator.t("reaction.deck_empty"))
+        self.query_one("#btn-deck-add", Button).label = self._translator.t("config.deck_add")
+        self.query_one("#btn-deck-search", Button).label = self._translator.t(
+            "config.deck_search_add"
+        )
+        self.query_one("#btn-deck-remove", Button).label = self._translator.t("config.deck_remove")
         self.query_one("#lbl-sec-token", Static).update(
             self._translator.t("config.section_add_token")
         )
@@ -342,18 +415,27 @@ class ConfigScreen(Screen[None]):
                     version=meta.version or self._translator.t("common.none"),
                 )
             )
-        if self._vm.current_icon_bytes is not None:
-            lines.append(
-                self._translator.t(
-                    "config.meta_icon_loaded",
-                    size=len(self._vm.current_icon_bytes),
+            if meta.description:
+                short_desc = " ".join(meta.description.splitlines()).strip()[:120]
+                lines.append(
+                    self._translator.t("config.meta_description", description=short_desc)
                 )
-            )
+        icon_bytes = self._vm.current_icon_bytes
+        if icon_bytes is not None:
+            icon_status = self._translator.t("config.meta_icon_loaded", size=len(icon_bytes))
         else:
-            lines.append(self._translator.t("config.meta_icon_none"))
+            icon_status = self._translator.t("config.meta_icon_none")
+        lines.append(icon_status)
+
         self.query_one("#session-summary", Static).update("\n".join(lines))
+        self.query_one("#instance-icon", InstanceIconWidget).set_icon_bytes(
+            icon_bytes,
+            fallback_text=f"[{self._vm.current_instance[:14]}]",
+        )
 
         self.query_one("#btn-logout", Button).disabled = not self._vm.is_logged_in
+        self.query_one("#btn-deck-add", Button).disabled = not self._vm.is_logged_in
+        self.query_one("#btn-deck-search", Button).disabled = not self._vm.is_logged_in
 
         pending = self._vm.pending_miauth
         self.query_one("#btn-miauth-check", Button).disabled = pending is None
@@ -398,9 +480,31 @@ class ConfigScreen(Screen[None]):
         self.query_one("#btn-acc-default", Button).disabled = not has_selection
         self.query_one("#btn-acc-delete", Button).disabled = not has_selection
 
+    async def _rebuild_deck(self) -> None:
+        deck = self._vm.reaction_deck
+        empty_widget = self.query_one("#deck-empty", Static)
+        list_view = self.query_one("#deck-list", ListView)
+        empty_widget.display = len(deck) == 0
+        list_view.display = len(deck) > 0
+
+        await list_view.clear()
+        if deck:
+            await list_view.extend([_DeckListItem(item) for item in deck])
+            if self._selected_deck_reaction not in deck:
+                self._selected_deck_reaction = deck[0]
+            list_view.index = deck.index(self._selected_deck_reaction)
+        else:
+            self._selected_deck_reaction = None
+
+        self.query_one("#btn-deck-remove", Button).disabled = (
+            not self._vm.is_logged_in or self._selected_deck_reaction is None
+        )
+
     def on_list_view_highlighted(self, event: ListView.Highlighted) -> None:
         if isinstance(event.item, _AccountListItem):
             self._selected_account_id = event.item.account_id
+        elif isinstance(event.item, _DeckListItem):
+            self._selected_deck_reaction = event.item.reaction
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if self._suppress_select_events or event.value is Select.BLANK:
@@ -420,6 +524,16 @@ class ConfigScreen(Screen[None]):
         elif btn_id == "btn-connect":
             host = self.query_one("#inp-instance", Input).value
             self.run_worker(partial(self._vm.connect_instance, host), exclusive=True, group="cfg_io")
+        elif btn_id == "btn-deck-add":
+            inp = self.query_one("#inp-deck-value", Input)
+            val = inp.value.strip()
+            if val:
+                self._vm.add_reaction_to_deck(val)
+                inp.value = ""
+        elif btn_id == "btn-deck-search":
+            self._on_open_deck_picker()
+        elif btn_id == "btn-deck-remove" and self._selected_deck_reaction is not None:
+            self._vm.remove_reaction_from_deck(self._selected_deck_reaction)
         elif btn_id == "btn-add-token":
             host = self.query_one("#inp-token-instance", Input).value
             token_input = self.query_one("#inp-token-value", Input)

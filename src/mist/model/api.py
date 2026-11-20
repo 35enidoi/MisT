@@ -10,11 +10,14 @@ from urllib.parse import urlencode
 import httpx
 
 from mist.model.domain import (
+    Emoji,
     InstanceMeta,
     MiAuthSession,
     Note,
+    Notification,
     TimelineType,
     User,
+    Visibility,
     normalize_instance,
 )
 from mist.model.errors import (
@@ -175,6 +178,124 @@ class MisskeyApiClient:
             if isinstance(item, Mapping)
         ]
 
+    async def get_note(
+        self,
+        instance: str,
+        note_id: str,
+        *,
+        token: str | None = None,
+    ) -> Note:
+        host = normalize_instance(instance)
+        data = await self._post(host, "notes/show", {"noteId": note_id}, token=token)
+        if not isinstance(data, Mapping):
+            raise ApiError("Unexpected response format for notes/show")
+        return Note.from_dict(host, data)
+
+    async def create_note(
+        self,
+        instance: str,
+        *,
+        token: str,
+        text: str | None = None,
+        cw: str | None = None,
+        visibility: Visibility = Visibility.PUBLIC,
+        reply_id: str | None = None,
+        renote_id: str | None = None,
+    ) -> Note:
+        host = normalize_instance(instance)
+        if not token:
+            raise AuthRequiredError("Creating a note requires authentication")
+
+        payload: dict[str, Any] = {"visibility": visibility.value}
+        if text is not None and text != "":
+            payload["text"] = text
+        if cw is not None and cw != "":
+            payload["cw"] = cw
+        if reply_id is not None:
+            payload["replyId"] = reply_id
+        if renote_id is not None:
+            payload["renoteId"] = renote_id
+
+        data = await self._post(host, "notes/create", payload, token=token)
+        if isinstance(data, Mapping) and isinstance(data.get("createdNote"), Mapping):
+            return Note.from_dict(host, data["createdNote"])
+        if isinstance(data, Mapping) and data.get("id"):
+            return Note.from_dict(host, data)
+        raise ApiError("Unexpected response format for notes/create")
+
+    async def create_reaction(
+        self,
+        instance: str,
+        note_id: str,
+        reaction: str,
+        *,
+        token: str,
+    ) -> None:
+        host = normalize_instance(instance)
+        if not token:
+            raise AuthRequiredError("Creating a reaction requires authentication")
+        await self._post(
+            host,
+            "notes/reactions/create",
+            {"noteId": note_id, "reaction": reaction},
+            token=token,
+        )
+
+    async def get_emojis(self, instance: str) -> list[Emoji]:
+        host = normalize_instance(instance)
+        data = await self._get_json(host, "emojis")
+        raw_emojis = data.get("emojis") if isinstance(data, Mapping) else data
+        if not isinstance(raw_emojis, list):
+            raise ApiError("Unexpected response format for emojis")
+        return [
+            Emoji.from_dict(host, item)
+            for item in raw_emojis
+            if isinstance(item, Mapping) and item.get("name")
+        ]
+
+    async def get_notifications(
+        self,
+        instance: str,
+        *,
+        token: str,
+        limit: int = 50,
+    ) -> list[Notification]:
+        host = normalize_instance(instance)
+        if not token:
+            raise AuthRequiredError("Fetching notifications requires authentication")
+        data = await self._post(
+            host,
+            "i/notifications",
+            {"limit": limit},
+            token=token,
+        )
+        if not isinstance(data, list):
+            raise ApiError("Unexpected response format for i/notifications")
+        return [
+            Notification.from_dict(host, item)
+            for item in data
+            if isinstance(item, Mapping)
+        ]
+
+    async def _get_json(self, host: str, endpoint: str) -> Any:
+        url = f"https://{host}/api/{endpoint}"
+        try:
+            response = await self._client.get(url)
+        except httpx.TimeoutException as exc:
+            raise NetworkError(str(exc), timed_out=True) from exc
+        except httpx.HTTPError as exc:
+            raise NetworkError(str(exc)) from exc
+
+        if response.status_code >= 400:
+            raise self._build_api_error(response)
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise ApiError(
+                f"Invalid JSON from /api/{endpoint}",
+                status_code=response.status_code,
+            ) from exc
+
     async def _post(
         self,
         host: str,
@@ -196,26 +317,7 @@ class MisskeyApiClient:
             raise NetworkError(str(exc)) from exc
 
         if response.status_code >= 400:
-            api_code: str | None = None
-            detail = f"HTTP {response.status_code}"
-            try:
-                err_json = response.json()
-            except ValueError:
-                err_json = None
-            if isinstance(err_json, Mapping):
-                err_obj = err_json.get("error")
-                if isinstance(err_obj, Mapping):
-                    raw_code = err_obj.get("code")
-                    raw_msg = err_obj.get("message")
-                    if isinstance(raw_code, str):
-                        api_code = raw_code
-                    if isinstance(raw_msg, str):
-                        detail = raw_msg
-            raise ApiError(
-                detail,
-                status_code=response.status_code,
-                api_code=api_code,
-            )
+            raise self._build_api_error(response)
 
         if response.status_code == 204 or not response.content:
             return None
@@ -227,3 +329,26 @@ class MisskeyApiClient:
                 f"Invalid JSON from /api/{endpoint}",
                 status_code=response.status_code,
             ) from exc
+
+    @staticmethod
+    def _build_api_error(response: httpx.Response) -> ApiError:
+        api_code: str | None = None
+        detail = f"HTTP {response.status_code}"
+        try:
+            err_json = response.json()
+        except ValueError:
+            err_json = None
+        if isinstance(err_json, Mapping):
+            err_obj = err_json.get("error")
+            if isinstance(err_obj, Mapping):
+                raw_code = err_obj.get("code")
+                raw_msg = err_obj.get("message")
+                if isinstance(raw_code, str):
+                    api_code = raw_code
+                if isinstance(raw_msg, str):
+                    detail = raw_msg
+        return ApiError(
+            detail,
+            status_code=response.status_code,
+            api_code=api_code,
+        )
