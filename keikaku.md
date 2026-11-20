@@ -204,12 +204,12 @@ src/mist/
 ### Phase 1: MVP（MVVM の背骨を縦切りで通す）
 > **ゴール**: `uv run mist` で Textual TUI が起動し、未ログインでの LTL/GTL 閲覧〜アカウント登録（MiAuth / トークン）〜ログイン後のタイムライン一覧閲覧まで一貫して動く状態。
 
-- [ ] **Step 1-1: ドメイン型・エラー型・Observer 基盤の実装**
+- [x] **Step 1-1: ドメイン型・エラー型・Observer 基盤の実装**
   - `model/domain.py`, `model/errors.py`, `model/events.py` の実装と単体テスト。
-- [ ] **Step 1-2: 設定管理とインメモリ Store の実装**
+- [x] **Step 1-2: 設定管理とインメモリ Store の実装**
   - `model/config.py`（`platformdirs`、`account_id` ベース、フロント設定パススルー）と単体テスト。
   - `model/store.py`（`NoteStore` 等のインターフェース＋インメモリ実装）と単体テスト。
-- [ ] **Step 1-3: 非同期 Misskey API クライアント（MVP 範囲）の実装**
+- [x] **Step 1-3: 非同期 Misskey API クライアント（MVP 範囲）の実装**
   - `model/api.py`（`httpx.AsyncClient`：接続確認、`meta`、アイコン取得、`i`、MiAuth、TL 取得）＋ `httpx.MockTransport` を使った単体テスト。
   - `model/app_model.py` で Model 層を統合。
 - [ ] **Step 1-4: コア ViewModel（MVP 範囲）の実装**

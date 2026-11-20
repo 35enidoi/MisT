@@ -1,0 +1,229 @@
+"""Thin async Misskey REST API client powered by httpx.AsyncClient."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping, Sequence
+from typing import Any
+from urllib.parse import urlencode
+
+import httpx
+
+from mist.model.domain import (
+    InstanceMeta,
+    MiAuthSession,
+    Note,
+    TimelineType,
+    User,
+    normalize_instance,
+)
+from mist.model.errors import (
+    ApiError,
+    AuthRequiredError,
+    MiAuthFailedError,
+    NetworkError,
+)
+
+DEFAULT_APP_NAME = "MisT"
+DEFAULT_MIAUTH_PERMISSIONS: tuple[str, ...] = (
+    "read:account",
+    "write:account",
+    "read:notes",
+    "write:notes",
+    "read:reactions",
+    "write:reactions",
+    "read:notifications",
+    "write:notifications",
+)
+
+_TIMELINE_ENDPOINTS: dict[TimelineType, str] = {
+    TimelineType.HOME: "notes/timeline",
+    TimelineType.LOCAL: "notes/local-timeline",
+    TimelineType.HYBRID: "notes/hybrid-timeline",
+    TimelineType.GLOBAL: "notes/global-timeline",
+}
+
+
+class MisskeyApiClient:
+    """Async REST client for Misskey-compatible instances."""
+
+    def __init__(
+        self,
+        *,
+        client: httpx.AsyncClient | None = None,
+        timeout: float = 15.0,
+    ) -> None:
+        self._owns_client = client is None
+        self._client = (
+            client
+            if client is not None
+            else httpx.AsyncClient(
+                timeout=httpx.Timeout(timeout),
+                headers={"User-Agent": "MisT/0.43"},
+            )
+        )
+
+    async def aclose(self) -> None:
+        if self._owns_client:
+            await self._client.aclose()
+
+    async def __aenter__(self) -> MisskeyApiClient:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self.aclose()
+
+    def create_miauth_session(
+        self,
+        instance: str,
+        *,
+        app_name: str = DEFAULT_APP_NAME,
+        permissions: Sequence[str] = DEFAULT_MIAUTH_PERMISSIONS,
+    ) -> MiAuthSession:
+        host = normalize_instance(instance)
+        session_id = str(uuid.uuid4())
+        query = urlencode(
+            {
+                "name": app_name,
+                "permission": ",".join(permissions),
+            }
+        )
+        url = f"https://{host}/miauth/{session_id}?{query}"
+        return MiAuthSession(session_id=session_id, instance=host, url=url)
+
+    async def check_miauth(self, session: MiAuthSession) -> tuple[str, User]:
+        data = await self._post(
+            session.instance,
+            f"miauth/{session.session_id}/check",
+            {},
+        )
+        if not isinstance(data, Mapping) or not data.get("ok"):
+            raise MiAuthFailedError("MiAuth session was not approved yet")
+
+        token = data.get("token")
+        raw_user = data.get("user")
+        if not isinstance(token, str) or not token:
+            raise MiAuthFailedError("MiAuth response did not include a token")
+
+        user = (
+            User.from_dict(raw_user)
+            if isinstance(raw_user, Mapping)
+            else User(id="", username="unknown")
+        )
+        return token, user
+
+    async def get_meta(self, instance: str) -> InstanceMeta:
+        host = normalize_instance(instance)
+        data = await self._post(host, "meta", {"detail": False})
+        if not isinstance(data, Mapping):
+            raise ApiError("Unexpected /api/meta response format")
+        return InstanceMeta.from_dict(host, data)
+
+    async def fetch_bytes(self, url: str) -> bytes:
+        try:
+            response = await self._client.get(url, follow_redirects=True)
+        except httpx.TimeoutException as exc:
+            raise NetworkError(str(exc), timed_out=True) from exc
+        except httpx.HTTPError as exc:
+            raise NetworkError(str(exc)) from exc
+
+        if response.status_code >= 400:
+            raise ApiError(
+                f"Failed to fetch asset ({response.status_code})",
+                status_code=response.status_code,
+            )
+        return response.content
+
+    async def verify_token(self, instance: str, token: str) -> User:
+        host = normalize_instance(instance)
+        cleaned_token = token.strip()
+        if not cleaned_token:
+            raise AuthRequiredError("Token is empty")
+        data = await self._post(host, "i", {}, token=cleaned_token)
+        if not isinstance(data, Mapping):
+            raise ApiError("Unexpected /api/i response format")
+        return User.from_dict(data)
+
+    async def get_timeline(
+        self,
+        instance: str,
+        timeline: TimelineType,
+        *,
+        token: str | None = None,
+        limit: int = 30,
+        since_id: str | None = None,
+        until_id: str | None = None,
+    ) -> list[Note]:
+        host = normalize_instance(instance)
+        if timeline.requires_auth and not token:
+            raise AuthRequiredError(f"{timeline.value} requires authentication")
+
+        payload: dict[str, Any] = {"limit": limit}
+        if since_id is not None:
+            payload["sinceId"] = since_id
+        if until_id is not None:
+            payload["untilId"] = until_id
+
+        endpoint = _TIMELINE_ENDPOINTS[timeline]
+        data = await self._post(host, endpoint, payload, token=token)
+        if not isinstance(data, list):
+            raise ApiError(f"Unexpected response format for {endpoint}")
+
+        return [
+            Note.from_dict(host, item)
+            for item in data
+            if isinstance(item, Mapping)
+        ]
+
+    async def _post(
+        self,
+        host: str,
+        endpoint: str,
+        payload: Mapping[str, Any],
+        *,
+        token: str | None = None,
+    ) -> Any:
+        url = f"https://{host}/api/{endpoint}"
+        body = dict(payload)
+        if token:
+            body["i"] = token
+
+        try:
+            response = await self._client.post(url, json=body)
+        except httpx.TimeoutException as exc:
+            raise NetworkError(str(exc), timed_out=True) from exc
+        except httpx.HTTPError as exc:
+            raise NetworkError(str(exc)) from exc
+
+        if response.status_code >= 400:
+            api_code: str | None = None
+            detail = f"HTTP {response.status_code}"
+            try:
+                err_json = response.json()
+            except ValueError:
+                err_json = None
+            if isinstance(err_json, Mapping):
+                err_obj = err_json.get("error")
+                if isinstance(err_obj, Mapping):
+                    raw_code = err_obj.get("code")
+                    raw_msg = err_obj.get("message")
+                    if isinstance(raw_code, str):
+                        api_code = raw_code
+                    if isinstance(raw_msg, str):
+                        detail = raw_msg
+            raise ApiError(
+                detail,
+                status_code=response.status_code,
+                api_code=api_code,
+            )
+
+        if response.status_code == 204 or not response.content:
+            return None
+
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise ApiError(
+                f"Invalid JSON from /api/{endpoint}",
+                status_code=response.status_code,
+            ) from exc
