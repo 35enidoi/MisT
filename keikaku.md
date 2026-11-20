@@ -212,10 +212,10 @@ src/mist/
 - [x] **Step 1-3: 非同期 Misskey API クライアント（MVP 範囲）の実装**
   - `model/api.py`（`httpx.AsyncClient`：接続確認、`meta`、アイコン取得、`i`、MiAuth、TL 取得）＋ `httpx.MockTransport` を使った単体テスト。
   - `model/app_model.py` で Model 層を統合。
-- [ ] **Step 1-4: コア ViewModel（MVP 範囲）の実装**
+- [x] **Step 1-4: コア ViewModel（MVP 範囲）の実装**
   - `viewmodel/base.py`, `viewmodel/timeline.py`（一覧・選択・TL切替・更新・にゃー化）, `viewmodel/config.py`（アカウント登録/切替/削除・インスタンス変更・言語/フロント設定中継）。
   - UI なしでの単体テスト。
-- [ ] **Step 1-5: i18n 基盤と Textual MVP 画面の実装**
+- [x] **Step 1-5: i18n 基盤と Textual MVP 画面の実装**
   - `i18n/translator.py` + 最小の `ja.json` / `en.json`。
   - `view/tui/` でタイムライン一覧画面＋設定画面を実装し、`main.py` から起動・動作確認。
 

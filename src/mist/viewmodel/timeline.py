@@ -1,0 +1,306 @@
+"""UI-independent TimelineViewModel supporting note lists and selected_note_id."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from mist.model.app_model import AppModel, SessionChangedEvent
+from mist.model.domain import Note, TimelineType, Visibility
+from mist.model.errors import ErrorCode, MistError
+from mist.model.store import NotesUpsertedEvent, StoreEvent, TimelineUpdatedEvent
+from mist.viewmodel.base import BaseViewModel
+
+
+def nyaize(text: str) -> str:
+    """Apply Misskey cat-speak conversion for users with isCat=True."""
+    return text.replace("な", "にゃ").replace("ナ", "ニャ")
+
+
+@dataclass(frozen=True, slots=True)
+class NoteViewItem:
+    """View-friendly structured representation of a Note (no layout/width logic)."""
+
+    note_id: str
+    instance: str
+    created_at: str
+    author_display_name: str
+    author_acct: str
+    is_bot: bool
+    is_cat: bool
+    badge_roles: tuple[str, ...]
+    cw: str | None
+    text: str | None
+    visibility: Visibility
+    is_pure_renote: bool
+    is_quote: bool
+    is_reply: bool
+    renote: NoteViewItem | None
+    reply: NoteViewItem | None
+    file_count: int
+    renote_count: int
+    replies_count: int
+    reactions: tuple[tuple[str, int], ...]
+    my_reaction: str | None
+
+    @classmethod
+    def from_note(cls, note: Note, *, _depth: int = 0) -> NoteViewItem:
+        raw_text = note.text
+        display_text = (
+            nyaize(raw_text) if (raw_text is not None and note.user.is_cat) else raw_text
+        )
+        display_cw = (
+            nyaize(note.cw) if (note.cw is not None and note.user.is_cat) else note.cw
+        )
+        cleaned_reactions = tuple(
+            (key.replace("@.", ""), count) for key, count in note.reactions.items()
+        )
+        renote_item = (
+            cls.from_note(note.renote, _depth=_depth + 1)
+            if (note.renote is not None and _depth < 2)
+            else None
+        )
+        reply_item = (
+            cls.from_note(note.reply, _depth=_depth + 1)
+            if (note.reply is not None and _depth < 2)
+            else None
+        )
+        return cls(
+            note_id=note.id,
+            instance=note.instance,
+            created_at=note.created_at,
+            author_display_name=note.user.display_name,
+            author_acct=note.user.acct(note.instance),
+            is_bot=note.user.is_bot,
+            is_cat=note.user.is_cat,
+            badge_roles=tuple(r.name for r in note.user.badge_roles if r.name),
+            cw=display_cw,
+            text=display_text,
+            visibility=note.visibility,
+            is_pure_renote=note.is_pure_renote,
+            is_quote=note.is_quote,
+            is_reply=note.is_reply,
+            renote=renote_item,
+            reply=reply_item,
+            file_count=len(note.files),
+            renote_count=note.renote_count,
+            replies_count=note.replies_count,
+            reactions=cleaned_reactions,
+            my_reaction=note.my_reaction,
+        )
+
+
+class TimelineViewModel(BaseViewModel):
+    """Manages timeline selection, note list projection, and selected_note_id cursor."""
+
+    def __init__(self, model: AppModel) -> None:
+        super().__init__()
+        self._model = model
+        self._current_timeline: TimelineType = (
+            TimelineType.HOME if model.is_logged_in else TimelineType.LOCAL
+        )
+        self._selected_note_id: str | None = None
+        self._is_loading: bool = False
+        self._items: list[NoteViewItem] = []
+
+        self._track_subscription(
+            model.note_store.events.subscribe(self._on_store_event)
+        )
+        self._track_subscription(
+            model.session_events.subscribe(self._on_session_event)
+        )
+        self._rebuild_items()
+
+    @property
+    def current_timeline(self) -> TimelineType:
+        return self._current_timeline
+
+    @property
+    def available_timelines(self) -> tuple[TimelineType, ...]:
+        return (
+            TimelineType.HOME,
+            TimelineType.LOCAL,
+            TimelineType.HYBRID,
+            TimelineType.GLOBAL,
+        )
+
+    @property
+    def current_instance(self) -> str:
+        return self._model.current_instance
+
+    @property
+    def is_logged_in(self) -> bool:
+        return self._model.is_logged_in
+
+    @property
+    def current_account_label(self) -> str | None:
+        account = self._model.current_account
+        return account.label if account is not None else None
+
+    @property
+    def is_loading(self) -> bool:
+        return self._is_loading
+
+    @property
+    def notes(self) -> list[NoteViewItem]:
+        return list(self._items)
+
+    @property
+    def selected_note_id(self) -> str | None:
+        return self._selected_note_id
+
+    @property
+    def selected_note(self) -> NoteViewItem | None:
+        if self._selected_note_id is None:
+            return None
+        for item in self._items:
+            if item.note_id == self._selected_note_id:
+                return item
+        return None
+
+    @property
+    def selected_index(self) -> int | None:
+        if self._selected_note_id is None:
+            return None
+        for idx, item in enumerate(self._items):
+            if item.note_id == self._selected_note_id:
+                return idx
+        return None
+
+    def can_select_timeline(self, timeline: TimelineType) -> bool:
+        return not timeline.requires_auth or self._model.is_logged_in
+
+    async def refresh(self, *, limit: int = 30) -> bool:
+        if not self.can_select_timeline(self._current_timeline):
+            self._notify_error(
+                ErrorCode.AUTH_REQUIRED,
+                timeline=self._current_timeline.value,
+            )
+            return False
+
+        self._is_loading = True
+        self._notify_state_changed("loading")
+        try:
+            await self._model.fetch_timeline(self._current_timeline, limit=limit)
+            return True
+        except MistError as exc:
+            self._notify_exception(exc)
+            return False
+        finally:
+            self._is_loading = False
+            self._notify_state_changed("loading")
+
+    async def load_more(self, *, limit: int = 30) -> bool:
+        if not self._items:
+            return await self.refresh(limit=limit)
+        if not self.can_select_timeline(self._current_timeline):
+            self._notify_error(
+                ErrorCode.AUTH_REQUIRED,
+                timeline=self._current_timeline.value,
+            )
+            return False
+
+        oldest_id = self._items[-1].note_id
+        self._is_loading = True
+        self._notify_state_changed("loading")
+        try:
+            await self._model.fetch_timeline(
+                self._current_timeline,
+                limit=limit,
+                until_id=oldest_id,
+            )
+            return True
+        except MistError as exc:
+            self._notify_exception(exc)
+            return False
+        finally:
+            self._is_loading = False
+            self._notify_state_changed("loading")
+
+    async def switch_timeline(
+        self,
+        timeline: TimelineType,
+        *,
+        auto_refresh: bool = True,
+    ) -> bool:
+        if not self.can_select_timeline(timeline):
+            self._notify_error(ErrorCode.AUTH_REQUIRED, timeline=timeline.value)
+            return False
+
+        self._current_timeline = timeline
+        self._selected_note_id = None
+        self._rebuild_items()
+        self._notify_state_changed("timeline")
+
+        if auto_refresh:
+            return await self.refresh()
+        return True
+
+    def select_note(self, note_id: str | None) -> None:
+        if note_id is not None and not any(i.note_id == note_id for i in self._items):
+            return
+        if self._selected_note_id == note_id:
+            return
+        self._selected_note_id = note_id
+        self._notify_state_changed("selection")
+
+    def select_next(self) -> None:
+        if not self._items:
+            return
+        idx = self.selected_index
+        if idx is None:
+            self.select_note(self._items[0].note_id)
+        elif idx + 1 < len(self._items):
+            self.select_note(self._items[idx + 1].note_id)
+
+    def select_prev(self) -> None:
+        if not self._items:
+            return
+        idx = self.selected_index
+        if idx is None:
+            self.select_note(self._items[0].note_id)
+        elif idx > 0:
+            self.select_note(self._items[idx - 1].note_id)
+
+    def _rebuild_items(self) -> None:
+        raw_notes = self._model.note_store.get_timeline_notes(
+            self._model.current_instance,
+            self._current_timeline,
+        )
+        self._items = [NoteViewItem.from_note(n) for n in raw_notes]
+        if not self._items:
+            self._selected_note_id = None
+        elif self._selected_note_id is None or not any(
+            i.note_id == self._selected_note_id for i in self._items
+        ):
+            self._selected_note_id = self._items[0].note_id
+
+    def _on_store_event(self, event: StoreEvent) -> None:
+        if isinstance(event, TimelineUpdatedEvent):
+            if (
+                event.instance == self._model.current_instance
+                and event.timeline == self._current_timeline
+            ):
+                self._rebuild_items()
+                self._notify_state_changed("timeline")
+        elif isinstance(event, NotesUpsertedEvent):
+            if event.instance == self._model.current_instance and self._items:
+                current_ids = {i.note_id for i in self._items}
+                nested_ids = {
+                    sub.note_id
+                    for i in self._items
+                    for sub in (i.renote, i.reply)
+                    if sub is not None
+                }
+                if any(nid in current_ids or nid in nested_ids for nid in event.note_ids):
+                    self._rebuild_items()
+                    self._notify_state_changed("timeline")
+
+    def _on_session_event(self, event: SessionChangedEvent) -> None:
+        if event.reason in ("instance_changed", "account_changed", "logged_out"):
+            if not self._model.is_logged_in and self._current_timeline.requires_auth:
+                self._current_timeline = TimelineType.LOCAL
+            elif event.reason == "account_changed" and self._model.is_logged_in:
+                self._current_timeline = TimelineType.HOME
+            self._selected_note_id = None
+            self._rebuild_items()
+            self._notify_state_changed("session")
