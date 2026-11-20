@@ -1,30 +1,56 @@
 # MisT
 [![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2F35enidoi%2FMisT.svg?type=shield)](https://app.fossa.com/projects/git%2Bgithub.com%2F35enidoi%2FMisT?ref=badge_shield)
-## 説明  
-> [!IMPORTANT]
-> 現在このMVVMモデルバージョンは開発中です！！！  
-> `python run.py`で動かすことができます。  
 
-テキストユーザーインターフェース(TUI)のMisskeyクライアントです  
-まだ開発中なので機能は少ないしバグもあるかもしれません。  
-### なぜTUI？  
-CUIだと操作が難しいけどGUIだとデスクトップ環境(あとマウスも)が必要だからです  
-要は**かっこいいから**です。  
-## 作った理由  
-- デスクトップ環境のないパソコンでMisskeyしたい
-- TUIがかっこいい
+## 説明
+> [!IMPORTANT]
+> 現在 MVVM + Textual 構成での再構築版を開発中です！
+> `uv run mist` で起動できます。
+
+テキストユーザーインターフェース (TUI) の Misskey クライアントです。
+
+### なぜ TUI？
+CUI だと操作が難しいけど GUI だとデスクトップ環境（あとマウスも）が必要だからです。
+要は**かっこいいから**です。
+
+## 作った理由
+- デスクトップ環境のないパソコンで Misskey したい
+- TUI がかっこいい
 - 学習
+
 ## 特徴
 - 軽い
 - デスクトップ環境がなくても使える
-- キーボードだけで操作できる
-- CUIみたいでかっこいい
-- GUIのような操作感
-## 問題  
-ASCIIMATICSの仕様上windowsでは表示が崩れる可能性が高いです。  
-`chcp 65001`をしてから実行してください  
-詳細は[こちら](https://asciimatics.readthedocs.io/en/stable/troubleshooting.html#id2)
-## 使ってるライブラリ  
-[ASCIIMATICS](https://github.com/peterbrittain/asciimatics)と[misskey.py](https://github.com/YuzuRyo61/Misskey.py)を使っています
-## License  
+- キーボードだけで操作できる（マウス操作にも対応）
+- CUI みたいでかっこいい
+- GUI のような操作感（`Textual` ベース・テーマ切替対応）
+- UI 非依存の MVVM 構成（将来的な GUI フロントエンド追加を見据えた設計）
+
+## 使い方
+Python 3.12 以上と [uv](https://docs.astral.sh/uv/) が必要です。
+
+```bash
+uv sync
+uv run mist
+```
+
+### 主なキー操作（タイムライン画面）
+- `r`: タイムライン更新 / `m`: 過去ノートを追加読込
+- `1`〜`4`: タイムライン切替（HTL / LTL / STL / GTL）
+- `j` / `k`（または `↑` / `↓`）: ノート選択
+- `n`: 新規ノート作成 / `f`: 通知一覧 / `c`: 設定画面
+- `b`: リノート / `e`: リアクション / `a`: 返信 / `u`: 引用
+- `q`: 終了
+
+テスト実行：
+```bash
+uv run pytest
+```
+
+## 使っている主なライブラリ
+- [Textual](https://github.com/Textualize/textual)
+- [HTTPX](https://github.com/encode/httpx)
+- [platformdirs](https://github.com/tox-dev/platformdirs)
+- [Pillow](https://python-pillow.org/)
+
+## License
 [![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2F35enidoi%2FMisT.svg?type=large)](https://app.fossa.com/projects/git%2Bgithub.com%2F35enidoi%2FMisT?ref=badge_large)

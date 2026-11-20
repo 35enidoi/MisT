@@ -220,7 +220,7 @@ src/mist/
   - `view/tui/` でタイムライン一覧画面＋設定画面を実装し、`main.py` から起動・動作確認。
 
 ### Phase 2: 機能パリティ完成（旧 MisT の必須機能をすべて移植）
-> **ゴール**: [old_misskey_tui.py](./old_misskey_tui.py) から残したい機能をすべて新構成へ移植し、旧コード群を完全に削除できる状態にする。
+> **ゴール**: 旧 `old_misskey_tui.py` から残したい機能をすべて新構成へ移植し、旧コード群を完全に削除できる状態にする。
 
 - [x] **Step 2-1: ノート操作・作成機能の実装**
   - `api.py` にノート作成・RN・単体ノート取得を追加。
@@ -234,7 +234,7 @@ src/mist/
 - [x] **Step 2-4: 周辺機能の仕上げと多言語辞書の拡充**
   - インスタンスメタ情報・アイコン表示の実装（設定画面等）。
   - `ja.json` / `en.json` の全画面文言を整備。
-- [ ] **Step 2-5: 旧ファイル群の削除と整理**
+- [x] **Step 2-5: 旧ファイル群の削除と整理**
   - 参照用として残していた `old_misskey_tui.py`, `misskey_tui/`, `daemons/`, `locale/`, `run.py`, `requirements.txt` を削除。
   - `pyproject.toml` から旧依存（`asciimatics`, `misskey-py`）を除去し、README 等を更新。
 
