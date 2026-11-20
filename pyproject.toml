@@ -9,7 +9,10 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "asciimatics>=1.15.0",
+    "httpx>=0.28.1",
     "misskey-py>=4.1.0",
+    "platformdirs>=4.14.8",
+    "textual>=8.2.8",
 ]
 
 [project.scripts]
@@ -18,3 +21,14 @@ mist = "mist.main:main"
 [build-system]
 requires = ["uv_build>=0.13.8,<0.14.0"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

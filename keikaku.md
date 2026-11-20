@@ -195,10 +195,10 @@ src/mist/
 ## 4. 段階的ロードマップ
 
 ### Phase 0: 開発土台の整備
-- [ ] **Step 0-1: 依存関係とパッケージ構成の整備**
+- [x] **Step 0-1: 依存関係とパッケージ構成の整備**
   - `pyproject.toml` を更新（`textual`, `httpx`, `platformdirs` を追加、dev 依存に `pytest`, `pytest-asyncio` を追加。旧依存の整理は Phase 2 完了時でも可）。
   - `src/mist/` 配下の基本ディレクトリを作成。
-- [ ] **Step 0-2: ログ・テスト基盤の作成**
+- [x] **Step 0-2: ログ・テスト基盤の作成**
   - ファイル出力ロガー（`logging_config.py`）と、`tests/` ディレクトリ＋最小テストの実行確認（`uv run pytest`）。
 
 ### Phase 1: MVP（MVVM の背骨を縦切りで通す）
