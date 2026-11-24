@@ -144,6 +144,9 @@ class TimelineScreen(Screen[None]):
         self._unsub: Callable[[], None] | None = None
         self._rendered_note_signature: tuple[tuple[str, int, str | None], ...] = ()
         self._syncing_list = False
+        self._list_sync_running = False
+        self._list_sync_dirty = False
+        self._list_sync_force = False
         self._initial_focus_done = False
 
     def compose(self) -> ComposeResult:
@@ -181,7 +184,7 @@ class TimelineScreen(Screen[None]):
     def on_mount(self) -> None:
         self._unsub = self._vm.subscribe(self._on_vm_event)
         self._render_chrome()
-        self.run_worker(partial(self._sync_note_list, force=True), exclusive=True, group="list_sync")
+        self._schedule_list_sync(force=True)
         if self._auto_load and not self._vm.notes:
             self.run_worker(self._vm.refresh, exclusive=True, group="tl_fetch")
 
@@ -193,7 +196,7 @@ class TimelineScreen(Screen[None]):
     def on_screen_resume(self) -> None:
         self.refresh_translations()
         self._render_chrome()
-        self.run_worker(partial(self._sync_note_list, force=True), exclusive=True, group="list_sync")
+        self._schedule_list_sync(force=True)
 
     def refresh_translations(self) -> None:
         self.query_one("#btn-refresh", Button).label = self._translator.t("timeline.refresh")
@@ -216,7 +219,7 @@ class TimelineScreen(Screen[None]):
             if event.scope == "selection":
                 self._sync_selection_only()
             elif event.scope in ("timeline", "session", "state"):
-                self.run_worker(self._sync_note_list, exclusive=True, group="list_sync")
+                self._schedule_list_sync()
         elif isinstance(event, ErrorFeedbackEvent):
             msg = self._translator.translate_error(event.code, event.params, event.detail)
             self.notify(msg, severity="error")
@@ -254,6 +257,24 @@ class TimelineScreen(Screen[None]):
             self.query_one(act_id, Button).disabled = not has_target
 
         self.query_one("#note-detail-pane", NoteDetailPanel).show_note(self._vm.selected_note)
+
+    def _schedule_list_sync(self, *, force: bool = False) -> None:
+        """Coalesce list DOM updates without cancelling in-flight clear/extend operations."""
+        self._list_sync_dirty = True
+        self._list_sync_force = self._list_sync_force or force
+        if not self._list_sync_running:
+            self._list_sync_running = True
+            self.run_worker(self._drain_list_sync, exclusive=False, group="list_sync")
+
+    async def _drain_list_sync(self) -> None:
+        try:
+            while self._list_sync_dirty and self.is_mounted:
+                force = self._list_sync_force
+                self._list_sync_dirty = False
+                self._list_sync_force = False
+                await self._sync_note_list(force=force)
+        finally:
+            self._list_sync_running = False
 
     async def _sync_note_list(self, *, force: bool = False) -> None:
         notes = self._vm.notes

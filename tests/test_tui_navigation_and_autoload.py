@@ -1,15 +1,19 @@
+import asyncio
 import json
+import logging
 from pathlib import Path
 
 import httpx
-from textual.widgets import Button, Input, ListView, Select, TextArea
+from textual.widgets import Button, Input, ListView, OptionList, Select, TextArea
 
+from mist.logging_config import configure_logging
 from mist.model.api import MisskeyApiClient
 from mist.model.app_model import AppModel
 from mist.model.config import ConfigRepository
 from mist.view.tui.app import MistTuiApp
 from mist.view.tui.screens.config import ConfigScreen
 from mist.view.tui.screens.create_note import CreateNoteScreen
+from mist.view.tui.screens.reaction_select import ReactionSelectScreen
 from mist.view.tui.screens.timeline import TimelineScreen
 from mist.viewmodel.timeline import TimelineViewModel
 
@@ -251,3 +255,72 @@ async def test_timeline_viewmodel_prevents_retry_storm_after_load_more_error(
     assert vm.should_auto_load_more() is True
     assert calls == 3
     vm.dispose()
+
+
+async def test_emoji_search_rapid_typing_does_not_crash_and_option_list_navigates(
+    tmp_path: Path,
+) -> None:
+    log_path = configure_logging(level=logging.INFO, log_dir=tmp_path / "logs")
+    emojis = [
+        {"name": f"emoji_{i:04d}_cat", "category": "cats", "aliases": [f"a{i}"]}
+        for i in range(1500)
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/meta":
+            return httpx.Response(200, json={"name": "FastKey"})
+        if path == "/api/i":
+            return httpx.Response(200, json={"id": "u1", "username": "alice", "name": "Alice"})
+        if path in ("/api/notes/timeline", "/api/notes/local-timeline"):
+            return httpx.Response(200, json=[_make_note_dict("n1", 1)])
+        if path == "/api/emojis":
+            return httpx.Response(200, json={"emojis": emojis})
+        if path == "/api/notes/reactions/create":
+            return httpx.Response(204)
+        return httpx.Response(404)
+
+    api = MisskeyApiClient(client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    config = ConfigRepository(config_dir=tmp_path)
+    acc = config.add_account(instance="misskey.io", token="tok", name="Alice", username="alice")
+    config.set_default_account(acc.account_id)
+    model = AppModel(config=config, api=api)
+    app = MistTuiApp(model=model, open_browser=lambda _url: None)
+
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        await pilot.pause()
+        await pilot.press("e")
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(app.screen, ReactionSelectScreen)
+
+        inp = app.screen.query_one("#inp-rx-search", Input)
+        assert app.focused is inp
+
+        # Rapidly burst 30 query mutations in quick succession (previously hung/crashed ListView)
+        burst = ["e", "em", "emo", "zzz", "cat", "emoji_00", "emoji_001", "emoji_0012"] * 4
+        for q in burst:
+            inp.value = q
+            await asyncio.sleep(0.002)
+
+        # Wait past the debounce window
+        await pilot.pause(0.15)
+        results = app.screen.query_one("#rx-results-list", OptionList)
+        assert results.option_count == 1
+
+        # Arrow down from search Input moves into OptionList; Enter selects the emoji
+        await pilot.press("down")
+        await pilot.pause()
+        assert app.focused is results
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(app.screen, TimelineScreen)
+
+    # Verify application lifecycle log entries were actually written to mist.log
+    for handler_obj in logging.getLogger("mist").handlers:
+        handler_obj.flush()
+    log_text = log_path.read_text(encoding="utf-8")
+    assert "TUI mounted" in log_text
+

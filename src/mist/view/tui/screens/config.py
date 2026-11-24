@@ -136,6 +136,10 @@ class ConfigScreen(Screen[None]):
         self._selected_account_id: str | None = None
         self._selected_deck_reaction: str | None = None
         self._suppress_select_events = False
+        self._acc_sync_running = False
+        self._acc_sync_dirty = False
+        self._deck_sync_running = False
+        self._deck_sync_dirty = False
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -304,8 +308,8 @@ class ConfigScreen(Screen[None]):
         self.query_one("#config-scroll", VerticalScroll).can_focus = False
         self._unsub = self._vm.subscribe(self._on_vm_event)
         self._render_state()
-        self.run_worker(self._rebuild_accounts, exclusive=True, group="acc_list")
-        self.run_worker(self._rebuild_deck, exclusive=True, group="deck_list")
+        self._schedule_accounts_rebuild()
+        self._schedule_deck_rebuild()
 
     def on_unmount(self) -> None:
         if self._unsub is not None:
@@ -314,7 +318,7 @@ class ConfigScreen(Screen[None]):
 
     def on_screen_resume(self) -> None:
         self._render_state()
-        self.run_worker(self._rebuild_deck, exclusive=True, group="deck_list")
+        self._schedule_deck_rebuild()
 
     def _on_vm_event(self, event: ViewModelEvent) -> None:
         if isinstance(event, StateChangedEvent):
@@ -328,8 +332,8 @@ class ConfigScreen(Screen[None]):
                 "account_changed",
                 "logged_out",
             ):
-                self.run_worker(self._rebuild_accounts, exclusive=True, group="acc_list")
-                self.run_worker(self._rebuild_deck, exclusive=True, group="deck_list")
+                self._schedule_accounts_rebuild()
+                self._schedule_deck_rebuild()
         elif isinstance(event, ErrorFeedbackEvent):
             msg = self._translator.translate_error(event.code, event.params, event.detail)
             self.notify(msg, severity="error")
@@ -448,6 +452,34 @@ class ConfigScreen(Screen[None]):
             )
         else:
             miauth_label.update("")
+
+    def _schedule_accounts_rebuild(self) -> None:
+        self._acc_sync_dirty = True
+        if not self._acc_sync_running:
+            self._acc_sync_running = True
+            self.run_worker(self._drain_accounts_rebuild, exclusive=False, group="acc_list")
+
+    async def _drain_accounts_rebuild(self) -> None:
+        try:
+            while self._acc_sync_dirty and self.is_mounted:
+                self._acc_sync_dirty = False
+                await self._rebuild_accounts()
+        finally:
+            self._acc_sync_running = False
+
+    def _schedule_deck_rebuild(self) -> None:
+        self._deck_sync_dirty = True
+        if not self._deck_sync_running:
+            self._deck_sync_running = True
+            self.run_worker(self._drain_deck_rebuild, exclusive=False, group="deck_list")
+
+    async def _drain_deck_rebuild(self) -> None:
+        try:
+            while self._deck_sync_dirty and self.is_mounted:
+                self._deck_sync_dirty = False
+                await self._rebuild_deck()
+        finally:
+            self._deck_sync_running = False
 
     async def _rebuild_accounts(self) -> None:
         accounts = self._vm.accounts

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import urlencode
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 from mist.model.domain import (
     Emoji,
@@ -282,12 +285,16 @@ class MisskeyApiClient:
         try:
             response = await self._client.get(url)
         except httpx.TimeoutException as exc:
+            logger.warning("GET /api/%s on %s timed out", endpoint, host)
             raise NetworkError(str(exc), timed_out=True) from exc
         except httpx.HTTPError as exc:
+            logger.warning("GET /api/%s on %s failed: %s", endpoint, host, exc)
             raise NetworkError(str(exc)) from exc
 
         if response.status_code >= 400:
-            raise self._build_api_error(response)
+            err = self._build_api_error(response)
+            logger.warning("GET /api/%s on %s returned HTTP %s (%s)", endpoint, host, err.status_code, err.api_code)
+            raise err
         try:
             return response.json()
         except ValueError as exc:
@@ -312,12 +319,16 @@ class MisskeyApiClient:
         try:
             response = await self._client.post(url, json=body)
         except httpx.TimeoutException as exc:
+            logger.warning("POST /api/%s on %s timed out", endpoint, host)
             raise NetworkError(str(exc), timed_out=True) from exc
         except httpx.HTTPError as exc:
+            logger.warning("POST /api/%s on %s failed: %s", endpoint, host, exc)
             raise NetworkError(str(exc)) from exc
 
         if response.status_code >= 400:
-            raise self._build_api_error(response)
+            err = self._build_api_error(response)
+            logger.warning("POST /api/%s on %s returned HTTP %s (%s)", endpoint, host, err.status_code, err.api_code)
+            raise err
 
         if response.status_code == 204 or not response.content:
             return None

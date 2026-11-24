@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import logging
 
 from textual import events
 from textual.app import App
+from textual.worker import Worker, WorkerState
 
 from mist.i18n.translator import Translator
 from mist.model.app_model import AppModel
@@ -20,6 +22,8 @@ from mist.viewmodel.create_note import CreateNoteViewModel
 from mist.viewmodel.notification import NotificationViewModel
 from mist.viewmodel.reaction_select import ReactionSelectMode, ReactionSelectViewModel
 from mist.viewmodel.timeline import TimelineViewModel
+
+logger = logging.getLogger(__name__)
 
 TUI_FRONTEND_NAME = "tui"
 DEFAULT_TUI_CONFIG = {"theme": "textual-dark"}
@@ -50,6 +54,12 @@ class MistTuiApp(App[None]):
         self._timeline_screen: TimelineScreen | None = None
 
     async def on_mount(self) -> None:
+        logger.info(
+            "TUI mounted (instance=%s, logged_in=%s, lang=%s)",
+            self.model.current_instance,
+            self.model.is_logged_in,
+            self.translator.lang,
+        )
         tui_cfg = self.config_vm.get_frontend_config(
             TUI_FRONTEND_NAME,
             DEFAULT_TUI_CONFIG,
@@ -82,6 +92,19 @@ class MistTuiApp(App[None]):
         if handle_arrow_navigation(self.screen, event.key):
             event.stop()
             event.prevent_default()
+
+    def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
+        if event.state == WorkerState.ERROR and event.worker.error is not None:
+            logger.error(
+                "Unhandled worker error in %s (group=%s)",
+                event.worker.name,
+                event.worker.group,
+                exc_info=event.worker.error,
+            )
+
+    def _handle_exception(self, error: Exception) -> None:
+        logger.exception("Unhandled Textual exception", exc_info=error)
+        super()._handle_exception(error)
 
     def open_config_screen(self) -> None:
         screen = ConfigScreen(

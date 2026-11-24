@@ -1,15 +1,23 @@
-"""Textual ReactionSelectScreen bound to ReactionSelectViewModel."""
+"""Textual ReactionSelectScreen bound to ReactionSelectViewModel.
+
+Uses OptionList (zero child DOM nodes, synchronous updates) plus a lightweight
+input debounce so rapid typing against large custom-emoji catalogs never blocks
+or triggers DOM mount/remove race conditions.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from functools import partial
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
-from textual.widgets import Button, Footer, Header, Input, ListItem, ListView, Static
+from textual.timer import Timer
+from textual.widgets import Button, Footer, Header, Input, OptionList, Static
+from textual.widgets.option_list import Option
 
 from mist.i18n.translator import Translator
 from mist.model.domain import Emoji
@@ -22,15 +30,7 @@ from mist.viewmodel.base import (
 )
 from mist.viewmodel.reaction_select import ReactionSelectViewModel
 
-
-class _EmojiChoiceItem(ListItem):
-    def __init__(self, value: str, display: str) -> None:
-        super().__init__()
-        self.reaction_value = value
-        self._display = display
-
-    def compose(self) -> ComposeResult:
-        yield Static(self._display, markup=False)
+SEARCH_DEBOUNCE_SECONDS = 0.08
 
 
 class ReactionSelectScreen(Screen[None]):
@@ -92,13 +92,19 @@ class ReactionSelectScreen(Screen[None]):
         *,
         on_completed: Callable[[str], None] | None = None,
         auto_fetch_db: bool = True,
+        search_debounce: float = SEARCH_DEBOUNCE_SECONDS,
     ) -> None:
         super().__init__()
         self._vm = vm
         self._translator = translator
         self._on_completed = on_completed
         self._auto_fetch_db = auto_fetch_db
+        self._search_debounce = max(0.0, search_debounce)
         self._unsub: Callable[[], None] | None = None
+        self._debounce_timer: Timer | None = None
+        self._pending_query: str = ""
+        self._deck_values: list[str] = []
+        self._result_values: list[str] = []
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -137,7 +143,7 @@ class ReactionSelectScreen(Screen[None]):
                     id="rx-deck-empty",
                     markup=False,
                 )
-                yield ListView(id="rx-deck-list")
+                yield OptionList(id="rx-deck-list")
             with Vertical(id="rx-results-pane"):
                 yield Static("", id="rx-results-title", classes="pane-title", markup=False)
                 yield Static(
@@ -145,17 +151,19 @@ class ReactionSelectScreen(Screen[None]):
                     id="rx-results-empty",
                     markup=False,
                 )
-                yield ListView(id="rx-results-list")
+                yield OptionList(id="rx-results-list")
         yield Footer()
 
     def on_mount(self) -> None:
         self._unsub = self._vm.subscribe(self._on_vm_event)
-        self.run_worker(self._rebuild_deck, exclusive=True, group="rx_deck")
-        self.run_worker(self._rebuild_results, exclusive=True, group="rx_results")
+        self._render_deck()
+        self._render_results()
+        self.query_one("#inp-rx-search", Input).focus()
         if self._auto_fetch_db and self._vm.total_emoji_count == 0:
             self.run_worker(self._vm.refresh_emojis, exclusive=True, group="rx_fetch")
 
     def on_unmount(self) -> None:
+        self._cancel_debounce()
         if self._unsub is not None:
             self._unsub()
             self._unsub = None
@@ -166,9 +174,9 @@ class ReactionSelectScreen(Screen[None]):
                 self._translator.t(f"reaction.mode.{self._vm.mode.value}")
             )
             if event.scope in ("deck", "session", "mode"):
-                self.run_worker(self._rebuild_deck, exclusive=True, group="rx_deck")
+                self._render_deck()
             if event.scope in ("results", "session", "mode", "loading"):
-                self.run_worker(self._rebuild_results, exclusive=True, group="rx_results")
+                self._render_results()
         elif isinstance(event, ErrorFeedbackEvent):
             msg = self._translator.translate_error(event.code, event.params, event.detail)
             self.notify(msg, severity="error")
@@ -181,18 +189,21 @@ class ReactionSelectScreen(Screen[None]):
                 self._on_completed(value)
             self.app.pop_screen()
 
-    async def _rebuild_deck(self) -> None:
+    def _render_deck(self) -> None:
         deck = self._vm.deck
+        self._deck_values = list(deck)
         empty = self.query_one("#rx-deck-empty", Static)
-        list_view = self.query_one("#rx-deck-list", ListView)
+        option_list = self.query_one("#rx-deck-list", OptionList)
         empty.display = len(deck) == 0
-        list_view.display = len(deck) > 0
-        await list_view.clear()
+        option_list.display = len(deck) > 0
+        option_list.clear_options()
         if deck:
-            await list_view.extend([_EmojiChoiceItem(item, item) for item in deck])
+            option_list.add_options([Option(Text(item)) for item in deck])
+            option_list.highlighted = 0
 
-    async def _rebuild_results(self) -> None:
+    def _render_results(self) -> None:
         results = self._vm.results
+        self._result_values = [emoji.name for emoji in results]
         self.query_one("#rx-results-title", Static).update(
             self._translator.t(
                 "reaction.results_section",
@@ -201,32 +212,60 @@ class ReactionSelectScreen(Screen[None]):
             )
         )
         empty = self.query_one("#rx-results-empty", Static)
-        list_view = self.query_one("#rx-results-list", ListView)
+        option_list = self.query_one("#rx-results-list", OptionList)
         empty.display = len(results) == 0
-        list_view.display = len(results) > 0
-        await list_view.clear()
+        option_list.display = len(results) > 0
+        option_list.clear_options()
         if results:
-            await list_view.extend([_emoji_to_item(e) for e in results])
+            option_list.add_options([Option(Text(_format_emoji_label(e))) for e in results])
+            option_list.highlighted = 0
+
+    def _cancel_debounce(self) -> None:
+        if self._debounce_timer is not None:
+            self._debounce_timer.stop()
+            self._debounce_timer = None
+
+    def _apply_debounced_query(self) -> None:
+        self._debounce_timer = None
+        if self.is_mounted:
+            self._vm.set_query(self._pending_query)
 
     def on_input_changed(self, event: Input.Changed) -> None:
-        if event.input.id == "inp-rx-search":
-            self._vm.set_query(event.value)
+        if event.input.id != "inp-rx-search":
+            return
+        self._pending_query = event.value
+        self._cancel_debounce()
+        if self._search_debounce <= 0:
+            self._vm.set_query(self._pending_query)
+        else:
+            self._debounce_timer = self.set_timer(
+                self._search_debounce,
+                self._apply_debounced_query,
+            )
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id == "inp-rx-search" and event.value.strip():
+            self._cancel_debounce()
             self.run_worker(
                 partial(self._vm.choose, event.value.strip()),
                 exclusive=True,
                 group="rx_choose",
             )
 
-    def on_list_view_selected(self, event: ListView.Selected) -> None:
-        if isinstance(event.item, _EmojiChoiceItem):
-            self.run_worker(
-                partial(self._vm.choose, event.item.reaction_value),
-                exclusive=True,
-                group="rx_choose",
-            )
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        idx = event.option_index
+        if event.option_list.id == "rx-deck-list" and 0 <= idx < len(self._deck_values):
+            value = self._deck_values[idx]
+        elif event.option_list.id == "rx-results-list" and 0 <= idx < len(self._result_values):
+            value = self._result_values[idx]
+        else:
+            return
+        self._cancel_debounce()
+        self.run_worker(
+            partial(self._vm.choose, value),
+            exclusive=True,
+            group="rx_choose",
+        )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         btn_id = event.button.id or ""
@@ -235,14 +274,16 @@ class ReactionSelectScreen(Screen[None]):
         elif btn_id == "btn-refresh-db":
             self.run_worker(self._vm.refresh_emojis, exclusive=True, group="rx_fetch")
         elif btn_id == "btn-use-input":
+            self._cancel_debounce()
             val = self.query_one("#inp-rx-search", Input).value.strip()
             self.run_worker(partial(self._vm.choose, val), exclusive=True, group="rx_choose")
 
     def action_go_back(self) -> None:
+        self._cancel_debounce()
         self.app.pop_screen()
 
 
-def _emoji_to_item(emoji: Emoji) -> _EmojiChoiceItem:
+def _format_emoji_label(emoji: Emoji) -> str:
     cat = f"  [{emoji.category}]" if emoji.category else ""
     aliases = f"  ({', '.join(emoji.aliases[:3])})" if emoji.aliases else ""
-    return _EmojiChoiceItem(emoji.name, f":{emoji.name}:{cat}{aliases}")
+    return f":{emoji.name}:{cat}{aliases}"

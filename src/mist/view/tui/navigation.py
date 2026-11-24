@@ -9,7 +9,7 @@ from textual.containers import VerticalScroll
 from textual.geometry import Region
 from textual.screen import Screen
 from textual.widget import Widget
-from textual.widgets import Button, Input, ListView, Select, TextArea
+from textual.widgets import Button, Input, ListView, OptionList, Select, TextArea
 
 Direction = Literal["up", "down", "left", "right"]
 ARROW_KEYS: frozenset[str] = frozenset({"up", "down", "left", "right"})
@@ -65,6 +65,18 @@ def _should_navigate_from(widget: Widget, direction: Direction) -> bool:
             return widget.index <= 0
         if direction == "down":
             return widget.index >= item_count - 1
+        return False
+
+    if isinstance(widget, OptionList):
+        if direction in ("left", "right"):
+            return True
+        item_count = widget.option_count
+        if item_count == 0 or widget.highlighted is None:
+            return True
+        if direction == "up":
+            return widget.highlighted <= 0
+        if direction == "down":
+            return widget.highlighted >= item_count - 1
         return False
 
     if isinstance(widget, VerticalScroll):

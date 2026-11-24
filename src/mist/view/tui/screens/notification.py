@@ -148,6 +148,8 @@ class NotificationScreen(Screen[None]):
         self._auto_load = auto_load
         self._unsub: Callable[[], None] | None = None
         self._syncing_list = False
+        self._list_sync_running = False
+        self._list_sync_dirty = False
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -198,7 +200,7 @@ class NotificationScreen(Screen[None]):
     def on_mount(self) -> None:
         self._unsub = self._vm.subscribe(self._on_vm_event)
         self._render_filter_buttons()
-        self.run_worker(self._rebuild_list, exclusive=True, group="ntf_list")
+        self._schedule_list_rebuild()
         if self._auto_load and self._vm.is_logged_in and not self._vm.notifications:
             self.run_worker(self._vm.refresh, exclusive=True, group="ntf_fetch")
 
@@ -213,7 +215,7 @@ class NotificationScreen(Screen[None]):
             if event.scope == "selection":
                 self._render_selected_detail()
             elif event.scope in ("notifications", "filter", "session"):
-                self.run_worker(self._rebuild_list, exclusive=True, group="ntf_list")
+                self._schedule_list_rebuild()
         elif isinstance(event, ErrorFeedbackEvent):
             msg = self._translator.translate_error(event.code, event.params, event.detail)
             self.notify(msg, severity="error")
@@ -226,6 +228,20 @@ class NotificationScreen(Screen[None]):
         for ntype in FILTERABLE_NOTIFICATION_TYPES:
             btn = self.query_one(f"#btn-filter-{ntype.value}", Button)
             btn.variant = "success" if ntype in enabled else "default"
+
+    def _schedule_list_rebuild(self) -> None:
+        self._list_sync_dirty = True
+        if not self._list_sync_running:
+            self._list_sync_running = True
+            self.run_worker(self._drain_list_rebuild, exclusive=False, group="ntf_list")
+
+    async def _drain_list_rebuild(self) -> None:
+        try:
+            while self._list_sync_dirty and self.is_mounted:
+                self._list_sync_dirty = False
+                await self._rebuild_list()
+        finally:
+            self._list_sync_running = False
 
     async def _rebuild_list(self) -> None:
         items = self._vm.notifications
