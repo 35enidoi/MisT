@@ -134,6 +134,7 @@ class CreateNoteScreen(Screen[None]):
         yield Footer()
 
     def on_mount(self) -> None:
+        self.query_one("#create-scroll", VerticalScroll).can_focus = False
         self._unsub = self._vm.subscribe(self._on_vm_event)
         self._sync_from_vm()
 

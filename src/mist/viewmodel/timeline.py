@@ -89,17 +89,28 @@ class NoteViewItem:
         )
 
 
+DEFAULT_AUTO_LOAD_THRESHOLD = 5
+
+
 class TimelineViewModel(BaseViewModel):
     """Manages timeline selection, note list projection, and selected_note_id cursor."""
 
-    def __init__(self, model: AppModel) -> None:
+    def __init__(
+        self,
+        model: AppModel,
+        *,
+        auto_load_threshold: int = DEFAULT_AUTO_LOAD_THRESHOLD,
+    ) -> None:
         super().__init__()
         self._model = model
+        self._auto_load_threshold = max(0, auto_load_threshold)
         self._current_timeline: TimelineType = (
             TimelineType.HOME if model.is_logged_in else TimelineType.LOCAL
         )
         self._selected_note_id: str | None = None
         self._is_loading: bool = False
+        self._has_more: bool = True
+        self._failed_auto_load_until_id: str | None = None
         self._items: list[NoteViewItem] = []
 
         self._track_subscription(
@@ -141,6 +152,14 @@ class TimelineViewModel(BaseViewModel):
         return self._is_loading
 
     @property
+    def has_more(self) -> bool:
+        return self._has_more
+
+    @property
+    def auto_load_threshold(self) -> int:
+        return self._auto_load_threshold
+
+    @property
     def notes(self) -> list[NoteViewItem]:
         return list(self._items)
 
@@ -179,6 +198,27 @@ class TimelineViewModel(BaseViewModel):
     def can_select_timeline(self, timeline: TimelineType) -> bool:
         return not timeline.requires_auth or self._model.is_logged_in
 
+    def should_auto_load_more(self) -> bool:
+        """Return True when selection is near the tail and older notes should be fetched."""
+        if not self.can_auto_load_more_from_scroll():
+            return False
+        idx = self.selected_index
+        if idx is None:
+            return False
+        remaining = len(self._items) - 1 - idx
+        return remaining <= self._auto_load_threshold
+
+    def can_auto_load_more_from_scroll(self) -> bool:
+        """Return True when scrolling near the bottom can trigger load_more safely."""
+        if self._is_loading or not self._has_more or not self._items:
+            return False
+        if not self.can_select_timeline(self._current_timeline):
+            return False
+        oldest_id = self._items[-1].note_id
+        if self._failed_auto_load_until_id == oldest_id:
+            return False
+        return True
+
     async def refresh(self, *, limit: int = 30) -> bool:
         if not self.can_select_timeline(self._current_timeline):
             self._notify_error(
@@ -187,6 +227,8 @@ class TimelineViewModel(BaseViewModel):
             )
             return False
 
+        self._has_more = True
+        self._failed_auto_load_until_id = None
         self._is_loading = True
         self._notify_state_changed("loading")
         try:
@@ -200,6 +242,8 @@ class TimelineViewModel(BaseViewModel):
             self._notify_state_changed("loading")
 
     async def load_more(self, *, limit: int = 30) -> bool:
+        if self._is_loading:
+            return False
         if not self._items:
             return await self.refresh(limit=limit)
         if not self.can_select_timeline(self._current_timeline):
@@ -210,6 +254,7 @@ class TimelineViewModel(BaseViewModel):
             return False
 
         oldest_id = self._items[-1].note_id
+        before_count = len(self._items)
         self._is_loading = True
         self._notify_state_changed("loading")
         try:
@@ -218,8 +263,12 @@ class TimelineViewModel(BaseViewModel):
                 limit=limit,
                 until_id=oldest_id,
             )
+            self._failed_auto_load_until_id = None
+            if len(self._items) <= before_count:
+                self._has_more = False
             return True
         except MistError as exc:
+            self._failed_auto_load_until_id = oldest_id
             self._notify_exception(exc)
             return False
         finally:
@@ -238,6 +287,8 @@ class TimelineViewModel(BaseViewModel):
 
         self._current_timeline = timeline
         self._selected_note_id = None
+        self._has_more = True
+        self._failed_auto_load_until_id = None
         self._rebuild_items()
         self._notify_state_changed("timeline")
 
@@ -341,5 +392,7 @@ class TimelineViewModel(BaseViewModel):
             elif event.reason == "account_changed" and self._model.is_logged_in:
                 self._current_timeline = TimelineType.HOME
             self._selected_note_id = None
+            self._has_more = True
+            self._failed_auto_load_until_id = None
             self._rebuild_items()
             self._notify_state_changed("session")

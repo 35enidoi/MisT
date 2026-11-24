@@ -120,6 +120,13 @@ class NotificationScreen(Screen[None]):
     #ntf-note-actions Button {
         margin-right: 1;
     }
+    #ntf-note-detail {
+        height: 1fr;
+        border: tall transparent;
+    }
+    #ntf-note-detail:focus {
+        border: tall $accent;
+    }
     """
 
     def __init__(

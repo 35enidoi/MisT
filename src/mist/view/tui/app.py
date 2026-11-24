@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from textual import events
 from textual.app import App
 
 from mist.i18n.translator import Translator
 from mist.model.app_model import AppModel
+from mist.view.tui.navigation import handle_arrow_navigation
 from mist.view.tui.screens.config import ConfigScreen, _try_open_browser
 from mist.view.tui.screens.create_note import CreateNoteScreen
 from mist.view.tui.screens.notification import NotificationScreen
@@ -75,6 +77,11 @@ class MistTuiApp(App[None]):
         self.reaction_vm.dispose()
         self.notification_vm.dispose()
         await self.model.aclose()
+
+    def on_key(self, event: events.Key) -> None:
+        if handle_arrow_navigation(self.screen, event.key):
+            event.stop()
+            event.prevent_default()
 
     def open_config_screen(self) -> None:
         screen = ConfigScreen(

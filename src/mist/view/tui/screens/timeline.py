@@ -23,12 +23,31 @@ from mist.viewmodel.base import (
 from mist.viewmodel.timeline import TimelineViewModel
 
 
+class _TimelineListView(ListView):
+    """ListView that notifies its owner when scrolled near the bottom."""
+
+    def __init__(
+        self,
+        *,
+        on_near_bottom: Callable[[], None],
+        id: str | None = None,
+    ) -> None:
+        super().__init__(id=id)
+        self._on_near_bottom = on_near_bottom
+
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        super().watch_scroll_y(old_value, new_value)
+        if new_value > old_value and self.max_scroll_y > 0:
+            if self.max_scroll_y - new_value <= 6:
+                self._on_near_bottom()
+
+
 class TimelineScreen(Screen[None]):
     """Main timeline screen: scrollable note list + selected note detail & actions."""
 
     BINDINGS = [
         Binding("r", "refresh_tl", "Refresh"),
-        Binding("m", "load_more", "More"),
+        Binding("m", "load_more", "More", show=False),
         Binding("n", "new_note", "Post"),
         Binding("f", "open_notifications", "Notif"),
         Binding("c", "open_config", "Config"),
@@ -96,6 +115,10 @@ class TimelineScreen(Screen[None]):
     #note-detail-pane {
         height: 1fr;
         padding: 1 2;
+        border: tall transparent;
+    }
+    #note-detail-pane:focus {
+        border: tall $accent;
     }
     """
 
@@ -121,6 +144,7 @@ class TimelineScreen(Screen[None]):
         self._unsub: Callable[[], None] | None = None
         self._rendered_note_signature: tuple[tuple[str, int, str | None], ...] = ()
         self._syncing_list = False
+        self._initial_focus_done = False
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -130,7 +154,6 @@ class TimelineScreen(Screen[None]):
             yield Button("STL", id="btn-tl-STL")
             yield Button("GTL", id="btn-tl-GTL")
             yield Button(self._translator.t("timeline.refresh"), id="btn-refresh", variant="primary")
-            yield Button(self._translator.t("timeline.load_more"), id="btn-load-more")
             yield Button(self._translator.t("timeline.new_note"), id="btn-new-note", variant="success")
             yield Button(self._translator.t("timeline.notifications"), id="btn-notifications")
             yield Button(self._translator.t("timeline.config"), id="btn-config")
@@ -142,7 +165,10 @@ class TimelineScreen(Screen[None]):
                     id="note-list-empty",
                     markup=False,
                 )
-                yield ListView(id="note-list")
+                yield _TimelineListView(
+                    on_near_bottom=self._on_list_scrolled_near_bottom,
+                    id="note-list",
+                )
             with Vertical(id="note-detail-column"):
                 with Horizontal(id="note-actions-bar"):
                     yield Button(self._translator.t("timeline.action_renote"), id="btn-act-rn")
@@ -171,7 +197,6 @@ class TimelineScreen(Screen[None]):
 
     def refresh_translations(self) -> None:
         self.query_one("#btn-refresh", Button).label = self._translator.t("timeline.refresh")
-        self.query_one("#btn-load-more", Button).label = self._translator.t("timeline.load_more")
         self.query_one("#btn-new-note", Button).label = self._translator.t("timeline.new_note")
         self.query_one("#btn-notifications", Button).label = self._translator.t(
             "timeline.notifications"
@@ -242,18 +267,35 @@ class TimelineScreen(Screen[None]):
         list_view.display = len(notes) > 0
 
         if force or signature != self._rendered_note_signature:
+            prev_len = len(self._rendered_note_signature)
+            is_tail_append = (
+                not force
+                and prev_len > 0
+                and len(signature) > prev_len
+                and signature[:prev_len] == self._rendered_note_signature
+                and len(list_view.children) == prev_len
+            )
             self._syncing_list = True
             try:
-                await list_view.clear()
-                if notes:
+                if is_tail_append:
+                    # Seamlessly append newly fetched older notes without resetting scroll/focus.
                     await list_view.extend(
-                        [NoteListItem(item, self._translator) for item in notes]
+                        [NoteListItem(item, self._translator) for item in notes[prev_len:]]
                     )
+                else:
+                    await list_view.clear()
+                    if notes:
+                        await list_view.extend(
+                            [NoteListItem(item, self._translator) for item in notes]
+                        )
                 self._rendered_note_signature = signature
             finally:
                 self._syncing_list = False
 
         self._sync_selection_only()
+        if notes and not self._initial_focus_done:
+            self._initial_focus_done = True
+            list_view.focus()
 
     def _sync_selection_only(self) -> None:
         list_view = self.query_one("#note-list", ListView)
@@ -269,22 +311,35 @@ class TimelineScreen(Screen[None]):
             self.query_one(act_id, Button).disabled = not has_target
         self.query_one("#note-detail-pane", NoteDetailPanel).show_note(self._vm.selected_note)
 
+    def _maybe_auto_load_more(self, *, from_scroll: bool = False) -> None:
+        should_load = (
+            self._vm.can_auto_load_more_from_scroll()
+            if from_scroll
+            else self._vm.should_auto_load_more()
+        )
+        if should_load:
+            self.run_worker(self._vm.load_more, exclusive=True, group="tl_fetch")
+
+    def _on_list_scrolled_near_bottom(self) -> None:
+        if not self._syncing_list:
+            self._maybe_auto_load_more(from_scroll=True)
+
     def on_list_view_highlighted(self, event: ListView.Highlighted) -> None:
         if self._syncing_list or event.item is None:
             return
         if isinstance(event.item, NoteListItem):
             self._vm.select_note(event.item.note_id)
+            self._maybe_auto_load_more()
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         if isinstance(event.item, NoteListItem):
             self._vm.select_note(event.item.note_id)
+            self._maybe_auto_load_more()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         btn_id = event.button.id or ""
         if btn_id == "btn-refresh":
             self.action_refresh_tl()
-        elif btn_id == "btn-load-more":
-            self.action_load_more()
         elif btn_id == "btn-new-note":
             self.action_new_note()
         elif btn_id == "btn-notifications":
@@ -354,6 +409,7 @@ class TimelineScreen(Screen[None]):
 
     def action_cursor_down(self) -> None:
         self._vm.select_next()
+        self._maybe_auto_load_more()
 
     def action_cursor_up(self) -> None:
         self._vm.select_prev()

@@ -301,6 +301,7 @@ class ConfigScreen(Screen[None]):
         yield Footer()
 
     def on_mount(self) -> None:
+        self.query_one("#config-scroll", VerticalScroll).can_focus = False
         self._unsub = self._vm.subscribe(self._on_vm_event)
         self._render_state()
         self.run_worker(self._rebuild_accounts, exclusive=True, group="acc_list")
