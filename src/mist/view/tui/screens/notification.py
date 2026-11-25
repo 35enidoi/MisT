@@ -244,15 +244,21 @@ class NotificationScreen(Screen[None]):
             self._list_sync_running = False
 
     async def _rebuild_list(self) -> None:
+        if not self.is_mounted:
+            return
         items = self._vm.notifications
         empty = self.query_one("#ntf-empty", Static)
         list_view = self.query_one("#ntf-list", ListView)
+        if not list_view.is_attached:
+            return
         empty.display = len(items) == 0
         list_view.display = len(items) > 0
 
         self._syncing_list = True
         try:
             await list_view.clear()
+            if not self.is_mounted or not list_view.is_attached:
+                return
             if items:
                 await list_view.extend(
                     [_NotificationListItem(item, self._translator) for item in items]
@@ -262,7 +268,8 @@ class NotificationScreen(Screen[None]):
                     list_view.index = idx
         finally:
             self._syncing_list = False
-        self._render_selected_detail()
+        if self.is_mounted:
+            self._render_selected_detail()
 
     def _render_selected_detail(self) -> None:
         selected = self._vm.selected_notification

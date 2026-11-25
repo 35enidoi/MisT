@@ -8,7 +8,27 @@ from textual.containers import VerticalScroll
 from textual.widgets import ListItem, Static
 
 from mist.i18n.translator import Translator
+from mist.model.domain import Visibility
 from mist.viewmodel.timeline import NoteViewItem
+
+_VISIBILITY_STYLES: dict[Visibility, str] = {
+    Visibility.HOME: "bold cyan",
+    Visibility.FOLLOWERS: "bold yellow",
+    Visibility.SPECIFIED: "bold magenta",
+}
+
+
+def _append_visibility_badge(
+    out: Text,
+    visibility: Visibility,
+    translator: Translator,
+) -> None:
+    """Append a prominent color badge for non-public visibilities (home/followers/specified)."""
+    style = _VISIBILITY_STYLES.get(visibility)
+    if style is None:
+        return
+    label = translator.t(f"timeline.vis_badge.{visibility.value}")
+    out.append(f"[{label}] ", style=style)
 
 
 class NoteListItem(ListItem):
@@ -29,17 +49,21 @@ class NoteListItem(ListItem):
         text = Text()
 
         if item.is_pure_renote:
+            _append_visibility_badge(text, item.visibility, self._translator)
             text.append(
                 self._translator.t("timeline.renote_by", author=item.author_display_name) + "\n",
                 style="bold cyan",
             )
-        elif item.is_quote:
-            text.append(
-                self._translator.t("timeline.quote_by", author=item.author_display_name) + " ",
-                style="bold magenta",
-            )
-        elif item.is_reply:
-            text.append(self._translator.t("timeline.reply_tag") + " ", style="bold blue")
+            _append_visibility_badge(text, target.visibility, self._translator)
+        else:
+            _append_visibility_badge(text, target.visibility, self._translator)
+            if item.is_quote:
+                text.append(
+                    self._translator.t("timeline.quote_by", author=item.author_display_name) + " ",
+                    style="bold magenta",
+                )
+            elif item.is_reply:
+                text.append(self._translator.t("timeline.reply_tag") + " ", style="bold blue")
 
         text.append(target.author_display_name, style="bold")
         text.append(f" {target.author_acct}", style="dim")
@@ -64,11 +88,13 @@ class NoteListItem(ListItem):
         else:
             text.append("(empty)", style="dim")
 
-        total_reactions = sum(count for _, count in target.reactions)
-        text.append(
-            f"\nRN:{target.renote_count}  Re:{target.replies_count}  ★:{total_reactions}",
-            style="dim",
-        )
+        # Pure renotes do not carry their own reaction/renote/reply counts on the TL row.
+        if not item.is_pure_renote:
+            total_reactions = sum(count for _, count in target.reactions)
+            text.append(
+                f"\nRN:{target.renote_count}  Re:{target.replies_count}  ★:{total_reactions}",
+                style="dim",
+            )
         return text
 
 
@@ -103,10 +129,29 @@ class NoteDetailPanel(VerticalScroll):
         if header_prefix:
             out.append(header_prefix + "\n", style="bold cyan")
 
+        # Pure renotes cannot be reacted/renoted/replied to directly; show a concise
+        # renote header without stats and render the original note below.
+        if item.is_pure_renote:
+            _append_visibility_badge(out, item.visibility, self._translator)
+            out.append(
+                self._translator.t("timeline.renote_by", author=item.author_display_name),
+                style="bold cyan",
+            )
+            out.append(f"  {item.author_acct}", style="dim")
+            if item.created_at:
+                out.append(f"  ({item.created_at})", style="dim")
+            out.append("\n")
+            if item.renote is not None:
+                out.append("─" * 40 + "\n", style="dim")
+                out.append(self._format_note_tree(item.renote))
+            return out
+
+        _append_visibility_badge(out, item.visibility, self._translator)
         out.append(item.author_display_name, style="bold")
         out.append(f"  {item.author_acct}\n", style="dim")
 
-        meta_badges: list[str] = [f"id:{item.note_id}", f"vis:{item.visibility.value}"]
+        vis_label = self._translator.t(f"timeline.vis_badge.{item.visibility.value}")
+        meta_badges: list[str] = [f"id:{item.note_id}", vis_label]
         if item.created_at:
             meta_badges.append(item.created_at)
         if item.is_cat:
@@ -119,12 +164,15 @@ class NoteDetailPanel(VerticalScroll):
         out.append("─" * 40 + "\n", style="dim")
 
         if item.cw:
-            out.append(self._translator.t("timeline.cw_banner", cw=item.cw) + "\n", style="bold yellow")
+            out.append(
+                self._translator.t("timeline.cw_banner", cw=item.cw) + "\n",
+                style="bold yellow",
+            )
             out.append("~" * 40 + "\n", style="yellow")
 
         if item.text:
             out.append(item.text + "\n\n")
-        elif not item.is_pure_renote:
+        else:
             out.append("\n")
 
         if item.file_count:
@@ -154,7 +202,7 @@ class NoteDetailPanel(VerticalScroll):
                 self._format_note_tree(
                     item.renote,
                     header_prefix=self._translator.t(
-                        "timeline.renote_by", author=item.author_display_name
+                        "timeline.quote_by", author=item.author_display_name
                     ),
                 )
             )

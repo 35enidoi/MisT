@@ -13,7 +13,14 @@ from textual.widgets import Button, Footer, Header, ListView, Static
 
 from mist.i18n.translator import Translator
 from mist.model.domain import TimelineType
+from mist.view.tui.screens.confirm_modal import ConfirmModal
 from mist.view.tui.widgets.note_widgets import NoteDetailPanel, NoteListItem
+from mist.view.tui.widgets.splitter import (
+    DEFAULT_SPLIT_RATIO,
+    SPLIT_STEP,
+    PaneSplitter,
+    clamp_split_ratio,
+)
 from mist.viewmodel.base import (
     ErrorFeedbackEvent,
     InfoFeedbackEvent,
@@ -61,6 +68,8 @@ class TimelineScreen(Screen[None]):
         Binding("4", "tl_gtl", "GTL", show=False),
         Binding("j", "cursor_down", "Next", show=False),
         Binding("k", "cursor_up", "Prev", show=False),
+        Binding("[", "shrink_split", "Narrow TL", show=False),
+        Binding("]", "expand_split", "Widen TL", show=False),
         Binding("q", "quit_app", "Quit"),
     ]
 
@@ -89,7 +98,6 @@ class TimelineScreen(Screen[None]):
     }
     #note-list-pane {
         width: 45%;
-        border-right: solid $primary;
     }
     #note-list {
         height: 1fr;
@@ -99,7 +107,7 @@ class TimelineScreen(Screen[None]):
         color: $text-muted;
     }
     #note-detail-column {
-        width: 55%;
+        width: 1fr;
         height: 1fr;
     }
     #note-actions-bar {
@@ -131,6 +139,8 @@ class TimelineScreen(Screen[None]):
         on_open_create_note: Callable[[str | None, str | None], None],
         on_open_reaction_select: Callable[[str], None],
         on_open_notifications: Callable[[], None],
+        initial_split_ratio: float = DEFAULT_SPLIT_RATIO,
+        on_split_ratio_changed: Callable[[float], None] | None = None,
         auto_load: bool = True,
     ) -> None:
         super().__init__()
@@ -140,6 +150,8 @@ class TimelineScreen(Screen[None]):
         self._on_open_create_note = on_open_create_note
         self._on_open_reaction_select = on_open_reaction_select
         self._on_open_notifications = on_open_notifications
+        self._split_ratio = clamp_split_ratio(initial_split_ratio)
+        self._on_split_ratio_changed = on_split_ratio_changed
         self._auto_load = auto_load
         self._unsub: Callable[[], None] | None = None
         self._rendered_note_signature: tuple[tuple[str, int, str | None], ...] = ()
@@ -172,6 +184,11 @@ class TimelineScreen(Screen[None]):
                     on_near_bottom=self._on_list_scrolled_near_bottom,
                     id="note-list",
                 )
+            yield PaneSplitter(
+                on_resize=self._apply_split_ratio,
+                on_drag_end=self._persist_split_ratio,
+                id="tl-splitter",
+            )
             with Vertical(id="note-detail-column"):
                 with Horizontal(id="note-actions-bar"):
                     yield Button(self._translator.t("timeline.action_renote"), id="btn-act-rn")
@@ -181,8 +198,13 @@ class TimelineScreen(Screen[None]):
                 yield NoteDetailPanel(self._translator, id="note-detail-pane")
         yield Footer()
 
+    @property
+    def split_ratio(self) -> float:
+        return self._split_ratio
+
     def on_mount(self) -> None:
         self._unsub = self._vm.subscribe(self._on_vm_event)
+        self._apply_split_ratio(self._split_ratio)
         self._render_chrome()
         self._schedule_list_sync(force=True)
         if self._auto_load and not self._vm.notes:
@@ -277,12 +299,16 @@ class TimelineScreen(Screen[None]):
             self._list_sync_running = False
 
     async def _sync_note_list(self, *, force: bool = False) -> None:
+        if not self.is_mounted:
+            return
         notes = self._vm.notes
         signature = tuple(
             (n.note_id, sum(c for _, c in n.reactions), n.my_reaction) for n in notes
         )
         empty_widget = self.query_one("#note-list-empty", Static)
         list_view = self.query_one("#note-list", ListView)
+        if not list_view.is_attached:
+            return
 
         empty_widget.display = len(notes) == 0
         list_view.display = len(notes) > 0
@@ -305,6 +331,8 @@ class TimelineScreen(Screen[None]):
                     )
                 else:
                     await list_view.clear()
+                    if not self.is_mounted or not list_view.is_attached:
+                        return
                     if notes:
                         await list_view.extend(
                             [NoteListItem(item, self._translator) for item in notes]
@@ -313,6 +341,8 @@ class TimelineScreen(Screen[None]):
             finally:
                 self._syncing_list = False
 
+        if not self.is_mounted or not list_view.is_attached:
+            return
         self._sync_selection_only()
         if notes and not self._initial_focus_done:
             self._initial_focus_done = True
@@ -435,5 +465,36 @@ class TimelineScreen(Screen[None]):
     def action_cursor_up(self) -> None:
         self._vm.select_prev()
 
+    def _apply_split_ratio(self, ratio: float) -> None:
+        clamped = clamp_split_ratio(ratio)
+        self._split_ratio = clamped
+        left_pane = self.query_one("#note-list-pane", Vertical)
+        left_pane.styles.width = f"{round(clamped * 100)}%"
+
+    def _persist_split_ratio(self) -> None:
+        if self._on_split_ratio_changed is not None:
+            self._on_split_ratio_changed(self._split_ratio)
+
+    def action_shrink_split(self) -> None:
+        self._apply_split_ratio(self._split_ratio - SPLIT_STEP)
+        self._persist_split_ratio()
+
+    def action_expand_split(self) -> None:
+        self._apply_split_ratio(self._split_ratio + SPLIT_STEP)
+        self._persist_split_ratio()
+
     def action_quit_app(self) -> None:
-        self.app.exit()
+        modal = ConfirmModal(
+            title=self._translator.t("quit.confirm_title"),
+            message=self._translator.t("quit.confirm_message"),
+            options=[
+                ("confirm", self._translator.t("quit.confirm_yes"), "error"),
+                ("cancel", self._translator.t("common.cancel"), "default"),
+            ],
+            cancel_value="cancel",
+        )
+        self.app.push_screen(modal, callback=self._on_quit_confirm)
+
+    def _on_quit_confirm(self, choice: str | None) -> None:
+        if choice == "confirm":
+            self.app.exit()

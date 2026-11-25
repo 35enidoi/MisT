@@ -482,13 +482,19 @@ class ConfigScreen(Screen[None]):
             self._deck_sync_running = False
 
     async def _rebuild_accounts(self) -> None:
+        if not self.is_mounted:
+            return
         accounts = self._vm.accounts
         empty_widget = self.query_one("#accounts-empty", Static)
         list_view = self.query_one("#account-list", ListView)
+        if not list_view.is_attached:
+            return
         empty_widget.display = len(accounts) == 0
         list_view.display = len(accounts) > 0
 
         await list_view.clear()
+        if not self.is_mounted or not list_view.is_attached:
+            return
         items: list[_AccountListItem] = []
         for acc in accounts:
             badges = ""
@@ -514,13 +520,19 @@ class ConfigScreen(Screen[None]):
         self.query_one("#btn-acc-delete", Button).disabled = not has_selection
 
     async def _rebuild_deck(self) -> None:
+        if not self.is_mounted:
+            return
         deck = self._vm.reaction_deck
         empty_widget = self.query_one("#deck-empty", Static)
         list_view = self.query_one("#deck-list", ListView)
+        if not list_view.is_attached:
+            return
         empty_widget.display = len(deck) == 0
         list_view.display = len(deck) > 0
 
         await list_view.clear()
+        if not self.is_mounted or not list_view.is_attached:
+            return
         if deck:
             await list_view.extend([_DeckListItem(item) for item in deck])
             if self._selected_deck_reaction not in deck:

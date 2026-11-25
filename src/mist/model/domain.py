@@ -377,6 +377,59 @@ class Notification:
 
 
 @dataclass(frozen=True, slots=True)
+class NoteDraft:
+    """Misskey server-side note draft returned by /api/notes/drafts/*."""
+
+    id: str
+    instance: str
+    created_at: str
+    text: str | None = None
+    cw: str | None = None
+    visibility: Visibility = Visibility.PUBLIC
+    visible_user_ids: tuple[str, ...] = ()
+    reply_id: str | None = None
+    renote_id: str | None = None
+    reply: Note | None = None
+    renote: Note | None = None
+    raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    @classmethod
+    def from_dict(cls, instance: str, data: Mapping[str, Any]) -> NoteDraft:
+        raw_visible_ids = data.get("visibleUserIds")
+        visible_ids = (
+            tuple(str(uid) for uid in raw_visible_ids if isinstance(uid, str) and uid)
+            if isinstance(raw_visible_ids, list)
+            else ()
+        )
+        raw_reply = data.get("reply")
+        reply_note = (
+            Note.from_dict(instance, raw_reply)
+            if isinstance(raw_reply, Mapping) and raw_reply.get("id")
+            else None
+        )
+        raw_renote = data.get("renote")
+        renote_note = (
+            Note.from_dict(instance, raw_renote)
+            if isinstance(raw_renote, Mapping) and raw_renote.get("id")
+            else None
+        )
+        return cls(
+            id=str(data.get("id", "")),
+            instance=instance,
+            created_at=str(data.get("createdAt", "")),
+            text=_opt_str(data.get("text")),
+            cw=_opt_str(data.get("cw")),
+            visibility=Visibility.parse(data.get("visibility")),
+            visible_user_ids=visible_ids,
+            reply_id=_opt_str(data.get("replyId")),
+            renote_id=_opt_str(data.get("renoteId")),
+            reply=reply_note,
+            renote=renote_note,
+            raw=dict(data),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class MiAuthSession:
     """Represents a pending MiAuth authentication session."""
 

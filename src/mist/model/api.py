@@ -10,13 +10,13 @@ from urllib.parse import urlencode
 
 import httpx
 
-logger = logging.getLogger(__name__)
-
+from mist import __version__
 from mist.model.domain import (
     Emoji,
     InstanceMeta,
     MiAuthSession,
     Note,
+    NoteDraft,
     Notification,
     TimelineType,
     User,
@@ -29,6 +29,8 @@ from mist.model.errors import (
     MiAuthFailedError,
     NetworkError,
 )
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_APP_NAME = "MisT"
 DEFAULT_MIAUTH_PERMISSIONS: tuple[str, ...] = (
@@ -65,7 +67,7 @@ class MisskeyApiClient:
             if client is not None
             else httpx.AsyncClient(
                 timeout=httpx.Timeout(timeout),
-                headers={"User-Agent": "MisT/0.43"},
+                headers={"User-Agent": f"MisT/{__version__}"},
             )
         )
 
@@ -202,6 +204,7 @@ class MisskeyApiClient:
         text: str | None = None,
         cw: str | None = None,
         visibility: Visibility = Visibility.PUBLIC,
+        visible_user_ids: Sequence[str] | None = None,
         reply_id: str | None = None,
         renote_id: str | None = None,
     ) -> Note:
@@ -214,6 +217,8 @@ class MisskeyApiClient:
             payload["text"] = text
         if cw is not None and cw != "":
             payload["cw"] = cw
+        if visible_user_ids:
+            payload["visibleUserIds"] = list(dict.fromkeys(visible_user_ids))
         if reply_id is not None:
             payload["replyId"] = reply_id
         if renote_id is not None:
@@ -225,6 +230,168 @@ class MisskeyApiClient:
         if isinstance(data, Mapping) and data.get("id"):
             return Note.from_dict(host, data)
         raise ApiError("Unexpected response format for notes/create")
+
+    async def list_drafts(
+        self,
+        instance: str,
+        *,
+        token: str,
+        limit: int = 30,
+    ) -> list[NoteDraft]:
+        host = normalize_instance(instance)
+        if not token:
+            raise AuthRequiredError("Listing note drafts requires authentication")
+        data = await self._post(
+            host,
+            "notes/drafts/list",
+            {"limit": limit, "scheduled": False},
+            token=token,
+        )
+        if not isinstance(data, list):
+            raise ApiError("Unexpected response format for notes/drafts/list")
+        return [
+            NoteDraft.from_dict(host, item)
+            for item in data
+            if isinstance(item, Mapping) and item.get("id")
+        ]
+
+    async def create_draft(
+        self,
+        instance: str,
+        *,
+        token: str,
+        text: str | None = None,
+        cw: str | None = None,
+        visibility: Visibility = Visibility.PUBLIC,
+        visible_user_ids: Sequence[str] | None = None,
+        reply_id: str | None = None,
+        renote_id: str | None = None,
+    ) -> NoteDraft:
+        host = normalize_instance(instance)
+        if not token:
+            raise AuthRequiredError("Creating a note draft requires authentication")
+
+        payload = _build_draft_payload(
+            text=text,
+            cw=cw,
+            visibility=visibility,
+            visible_user_ids=visible_user_ids,
+            reply_id=reply_id,
+            renote_id=renote_id,
+        )
+        data = await self._post(host, "notes/drafts/create", payload, token=token)
+        if isinstance(data, Mapping) and isinstance(data.get("createdDraft"), Mapping):
+            return NoteDraft.from_dict(host, data["createdDraft"])
+        if isinstance(data, Mapping) and data.get("id"):
+            return NoteDraft.from_dict(host, data)
+        raise ApiError("Unexpected response format for notes/drafts/create")
+
+    async def update_draft(
+        self,
+        instance: str,
+        draft_id: str,
+        *,
+        token: str,
+        text: str | None = None,
+        cw: str | None = None,
+        visibility: Visibility = Visibility.PUBLIC,
+        visible_user_ids: Sequence[str] | None = None,
+        reply_id: str | None = None,
+        renote_id: str | None = None,
+    ) -> NoteDraft:
+        host = normalize_instance(instance)
+        if not token:
+            raise AuthRequiredError("Updating a note draft requires authentication")
+
+        payload = _build_draft_payload(
+            text=text,
+            cw=cw,
+            visibility=visibility,
+            visible_user_ids=visible_user_ids,
+            reply_id=reply_id,
+            renote_id=renote_id,
+        )
+        payload["draftId"] = draft_id
+        data = await self._post(host, "notes/drafts/update", payload, token=token)
+        if isinstance(data, Mapping) and isinstance(data.get("updatedDraft"), Mapping):
+            return NoteDraft.from_dict(host, data["updatedDraft"])
+        if isinstance(data, Mapping) and data.get("id"):
+            return NoteDraft.from_dict(host, data)
+        # Some forks return 204 No Content on update
+        return NoteDraft(
+            id=draft_id,
+            instance=host,
+            created_at="",
+            text=text,
+            cw=cw,
+            visibility=visibility,
+            visible_user_ids=tuple(visible_user_ids or ()),
+            reply_id=reply_id,
+            renote_id=renote_id,
+        )
+
+    async def delete_draft(
+        self,
+        instance: str,
+        draft_id: str,
+        *,
+        token: str,
+    ) -> None:
+        host = normalize_instance(instance)
+        if not token:
+            raise AuthRequiredError("Deleting a note draft requires authentication")
+        await self._post(host, "notes/drafts/delete", {"draftId": draft_id}, token=token)
+
+    async def search_users(
+        self,
+        instance: str,
+        query: str,
+        *,
+        token: str | None = None,
+        limit: int = 20,
+    ) -> list[User]:
+        host = normalize_instance(instance)
+        cleaned = query.strip()
+        if not cleaned:
+            return []
+        data = await self._post(
+            host,
+            "users/search",
+            {"query": cleaned, "limit": limit, "origin": "combined", "detail": False},
+            token=token,
+        )
+        if not isinstance(data, list):
+            raise ApiError("Unexpected response format for users/search")
+        return [
+            User.from_dict(item)
+            for item in data
+            if isinstance(item, Mapping) and item.get("id")
+        ]
+
+    async def get_users_by_ids(
+        self,
+        instance: str,
+        user_ids: Sequence[str],
+        *,
+        token: str | None = None,
+    ) -> list[User]:
+        host = normalize_instance(instance)
+        unique_ids = list(dict.fromkeys(uid for uid in user_ids if uid))
+        if not unique_ids:
+            return []
+        data = await self._post(
+            host,
+            "users/show",
+            {"userIds": unique_ids},
+            token=token,
+        )
+        if not isinstance(data, list):
+            return []
+        return [
+            User.from_dict(item)
+            for item in data
+            if isinstance(item, Mapping) and item.get("id")
+        ]
 
     async def create_reaction(
         self,
@@ -363,3 +530,26 @@ class MisskeyApiClient:
             status_code=response.status_code,
             api_code=api_code,
         )
+
+
+def _build_draft_payload(
+    *,
+    text: str | None,
+    cw: str | None,
+    visibility: Visibility,
+    visible_user_ids: Sequence[str] | None,
+    reply_id: str | None,
+    renote_id: str | None,
+) -> dict[str, Any]:
+    """Build a Misskey notes/drafts/{create,update} payload honoring minLength constraints."""
+    cleaned_cw = cw.strip() if isinstance(cw, str) and cw.strip() else None
+    cleaned_text = text if isinstance(text, str) and text != "" else None
+    payload: dict[str, Any] = {
+        "visibility": visibility.value,
+        "text": cleaned_text,
+        "cw": cleaned_cw,
+        "replyId": reply_id,
+        "renoteId": renote_id,
+        "visibleUserIds": list(dict.fromkeys(visible_user_ids)) if visible_user_ids else [],
+    }
+    return payload

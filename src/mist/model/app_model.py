@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -16,6 +17,7 @@ from mist.model.domain import (
     InstanceMeta,
     MiAuthSession,
     Note,
+    NoteDraft,
     Notification,
     TimelineType,
     User,
@@ -342,6 +344,7 @@ class AppModel:
         text: str | None = None,
         cw: str | None = None,
         visibility: Visibility = Visibility.PUBLIC,
+        visible_user_ids: Sequence[str] | None = None,
         reply_id: str | None = None,
         renote_id: str | None = None,
     ) -> Note:
@@ -352,11 +355,95 @@ class AppModel:
             text=text,
             cw=cw,
             visibility=visibility,
+            visible_user_ids=visible_user_ids,
             reply_id=reply_id,
             renote_id=renote_id,
         )
         self.note_store.upsert_note(created)
         return created
+
+    async def list_drafts(self, *, limit: int = 30) -> list[NoteDraft]:
+        token = self._require_token()
+        drafts = await self.api.list_drafts(
+            self._current_instance,
+            token=token,
+            limit=limit,
+        )
+        embedded_notes = [
+            sub
+            for draft in drafts
+            for sub in (draft.reply, draft.renote)
+            if sub is not None
+        ]
+        if embedded_notes:
+            self.note_store.upsert_notes(embedded_notes)
+        return drafts
+
+    async def save_draft(
+        self,
+        *,
+        draft_id: str | None = None,
+        text: str | None = None,
+        cw: str | None = None,
+        visibility: Visibility = Visibility.PUBLIC,
+        visible_user_ids: Sequence[str] | None = None,
+        reply_id: str | None = None,
+        renote_id: str | None = None,
+    ) -> NoteDraft:
+        token = self._require_token()
+        if draft_id is not None:
+            return await self.api.update_draft(
+                self._current_instance,
+                draft_id,
+                token=token,
+                text=text,
+                cw=cw,
+                visibility=visibility,
+                visible_user_ids=visible_user_ids,
+                reply_id=reply_id,
+                renote_id=renote_id,
+            )
+        return await self.api.create_draft(
+            self._current_instance,
+            token=token,
+            text=text,
+            cw=cw,
+            visibility=visibility,
+            visible_user_ids=visible_user_ids,
+            reply_id=reply_id,
+            renote_id=renote_id,
+        )
+
+    async def delete_draft(self, draft_id: str) -> None:
+        token = self._require_token()
+        await self.api.delete_draft(self._current_instance, draft_id, token=token)
+
+    async def search_users(self, query: str, *, limit: int = 20) -> list[User]:
+        return await self.api.search_users(
+            self._current_instance,
+            query,
+            token=self.current_token,
+            limit=limit,
+        )
+
+    async def resolve_users(self, user_ids: Sequence[str]) -> list[User]:
+        unique_ids = list(dict.fromkeys(uid for uid in user_ids if uid))
+        if not unique_ids:
+            return []
+        try:
+            users = await self.api.get_users_by_ids(
+                self._current_instance,
+                unique_ids,
+                token=self.current_token,
+            )
+        except MistError as exc:
+            logger.warning("Failed to resolve visibleUserIds %s: %s", unique_ids, exc)
+            users = []
+        by_id = {u.id: u for u in users}
+        return [
+            by_id.get(uid, User(id=uid, username=uid))
+            for uid in unique_ids
+        ]
 
     async def renote(self, note_id: str) -> Note:
         return await self.create_note(renote_id=note_id)

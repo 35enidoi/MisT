@@ -210,10 +210,17 @@ class ConfigViewModel(BaseViewModel):
     ) -> dict[str, Any]:
         return self._model.config.load_frontend_config(frontend, default)
 
-    def save_frontend_config(self, frontend: str, data: dict[str, Any]) -> bool:
+    def save_frontend_config(
+        self,
+        frontend: str,
+        data: dict[str, Any],
+        *,
+        notify: bool = True,
+    ) -> bool:
         try:
             self._model.config.save_frontend_config(frontend, data)
-            self._notify_info("config.frontend_config_saved", frontend=frontend)
+            if notify:
+                self._notify_info("config.frontend_config_saved", frontend=frontend)
             return True
         except MistError as exc:
             self._notify_exception(exc)

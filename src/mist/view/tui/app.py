@@ -17,6 +17,7 @@ from mist.view.tui.screens.create_note import CreateNoteScreen
 from mist.view.tui.screens.notification import NotificationScreen
 from mist.view.tui.screens.reaction_select import ReactionSelectScreen
 from mist.view.tui.screens.timeline import TimelineScreen
+from mist.view.tui.widgets.splitter import DEFAULT_SPLIT_RATIO, clamp_split_ratio
 from mist.viewmodel.config import ConfigViewModel
 from mist.viewmodel.create_note import CreateNoteViewModel
 from mist.viewmodel.notification import NotificationViewModel
@@ -26,7 +27,10 @@ from mist.viewmodel.timeline import TimelineViewModel
 logger = logging.getLogger(__name__)
 
 TUI_FRONTEND_NAME = "tui"
-DEFAULT_TUI_CONFIG = {"theme": "textual-dark"}
+DEFAULT_TUI_CONFIG = {
+    "theme": "textual-dark",
+    "timeline_split_ratio": DEFAULT_SPLIT_RATIO,
+}
 
 
 class MistTuiApp(App[None]):
@@ -68,6 +72,13 @@ class MistTuiApp(App[None]):
         if isinstance(saved_theme, str) and saved_theme in self.available_themes:
             self.theme = saved_theme
 
+        saved_ratio = tui_cfg.get("timeline_split_ratio", DEFAULT_SPLIT_RATIO)
+        initial_ratio = (
+            clamp_split_ratio(saved_ratio)
+            if isinstance(saved_ratio, (int, float)) and not isinstance(saved_ratio, bool)
+            else DEFAULT_SPLIT_RATIO
+        )
+
         self._timeline_screen = TimelineScreen(
             self.timeline_vm,
             self.translator,
@@ -75,6 +86,8 @@ class MistTuiApp(App[None]):
             on_open_create_note=self.open_create_note_screen,
             on_open_reaction_select=self.open_note_reaction_screen,
             on_open_notifications=self.open_notification_screen,
+            initial_split_ratio=initial_ratio,
+            on_split_ratio_changed=self._save_split_ratio,
             auto_load=self._auto_load_timeline,
         )
         await self.push_screen(self._timeline_screen)
@@ -175,6 +188,18 @@ class MistTuiApp(App[None]):
             )
             current_cfg["theme"] = theme
             self.config_vm.save_frontend_config(TUI_FRONTEND_NAME, current_cfg)
+
+    def _save_split_ratio(self, ratio: float) -> None:
+        current_cfg = self.config_vm.get_frontend_config(
+            TUI_FRONTEND_NAME,
+            DEFAULT_TUI_CONFIG,
+        )
+        current_cfg["timeline_split_ratio"] = round(clamp_split_ratio(ratio), 3)
+        self.config_vm.save_frontend_config(
+            TUI_FRONTEND_NAME,
+            current_cfg,
+            notify=False,
+        )
 
     async def _startup_initialize(self) -> None:
         await self.model.initialize()

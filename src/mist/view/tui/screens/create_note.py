@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import Screen
-from textual.widgets import Button, Footer, Header, Input, Select, Static, TextArea
+from textual.widgets import Button, Footer, Header, Input, OptionList, Select, Static, TextArea
+from textual.widgets.option_list import Option
 
 from mist.i18n.translator import Translator
-from mist.model.domain import Visibility
+from mist.model.domain import User, Visibility
+from mist.view.tui.screens.confirm_modal import ConfirmModal
+from mist.view.tui.screens.drafts_modal import DraftsModal
 from mist.viewmodel.base import (
     ActionCompletedEvent,
     ErrorFeedbackEvent,
@@ -23,7 +28,7 @@ from mist.viewmodel.create_note import CreateNoteViewModel
 
 
 class CreateNoteScreen(Screen[None]):
-    """Compose screen with CW, visibility, reply/quote previews, kaomoji, and emoji insertion."""
+    """Compose screen with drafts, direct-recipient search, CW, visibility, kaomoji, and emojis."""
 
     BINDINGS = [
         Binding("escape", "go_back", "Back"),
@@ -42,6 +47,11 @@ class CreateNoteScreen(Screen[None]):
         text-style: bold;
         margin-top: 1;
     }
+    #draft-badge {
+        color: $warning;
+        text-style: bold;
+        margin-top: 1;
+    }
     #ta-note-text {
         height: 10;
         margin-bottom: 1;
@@ -51,6 +61,24 @@ class CreateNoteScreen(Screen[None]):
         margin-bottom: 1;
         border-left: thick $accent;
         color: $text-muted;
+    }
+    #direct-users-box {
+        border: solid $accent;
+        padding: 1;
+        margin-top: 1;
+        height: auto;
+    }
+    #direct-selected-list, #direct-search-results {
+        height: 5;
+        margin-top: 1;
+    }
+    #direct-search-row {
+        height: auto;
+        margin-top: 1;
+    }
+    #direct-search-row Input {
+        width: 1fr;
+        margin-right: 1;
     }
     .action-row {
         height: auto;
@@ -74,6 +102,8 @@ class CreateNoteScreen(Screen[None]):
         self._on_open_emoji_picker = on_open_emoji_picker
         self._unsub: Callable[[], None] | None = None
         self._syncing_widgets = False
+        self._visible_user_ids_rendered: list[str] = []
+        self._search_users_rendered: list[User] = []
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -81,10 +111,20 @@ class CreateNoteScreen(Screen[None]):
             with Horizontal(classes="action-row"):
                 yield Button(self._translator.t("common.back"), id="btn-back")
                 yield Button(
+                    self._translator.t("create_note.drafts_button"),
+                    id="btn-drafts",
+                    variant="primary",
+                )
+                yield Button(
+                    self._translator.t("create_note.save_draft_button"),
+                    id="btn-save-draft",
+                )
+                yield Button(
                     self._translator.t("create_note.clear_targets"),
                     id="btn-clear-targets",
                 )
 
+            yield Static("", id="draft-badge", markup=False)
             yield Static("", id="reply-preview", classes="preview-box", markup=False)
             yield Static("", id="quote-preview", classes="preview-box", markup=False)
 
@@ -114,6 +154,42 @@ class CreateNoteScreen(Screen[None]):
                 allow_blank=False,
                 id="sel-visibility",
             )
+
+            with Vertical(id="direct-users-box"):
+                yield Static(
+                    self._translator.t("create_note.direct_users_section"),
+                    classes="field-label",
+                    markup=False,
+                )
+                yield Static(
+                    self._translator.t("create_note.direct_users_empty"),
+                    id="direct-users-empty",
+                    markup=False,
+                )
+                yield OptionList(id="direct-selected-list")
+                with Horizontal(classes="action-row"):
+                    yield Button(
+                        self._translator.t("create_note.direct_user_remove_btn"),
+                        id="btn-remove-direct-user",
+                        variant="error",
+                    )
+                with Horizontal(id="direct-search-row"):
+                    yield Input(
+                        placeholder=self._translator.t(
+                            "create_note.direct_user_search_placeholder"
+                        ),
+                        id="inp-user-search",
+                    )
+                    yield Button(
+                        self._translator.t("create_note.direct_user_search_btn"),
+                        id="btn-search-users",
+                    )
+                yield Static(
+                    self._translator.t("create_note.direct_user_results_empty"),
+                    id="direct-search-empty",
+                    markup=False,
+                )
+                yield OptionList(id="direct-search-results")
 
             yield Static(
                 self._translator.t("create_note.text_label"),
@@ -155,7 +231,11 @@ class CreateNoteScreen(Screen[None]):
         elif isinstance(event, InfoFeedbackEvent):
             msg = self._translator.t(event.code, **event.params)
             self.notify(msg, severity="information")
-        elif isinstance(event, ActionCompletedEvent) and event.action == "note_submitted":
+        elif isinstance(event, ActionCompletedEvent) and event.action in (
+            "note_submitted",
+            "draft_saved",
+            "draft_discarded",
+        ):
             self.app.pop_screen()
 
     def _sync_from_vm(self) -> None:
@@ -173,6 +253,18 @@ class CreateNoteScreen(Screen[None]):
             vis_select = self.query_one("#sel-visibility", Select)
             if vis_select.value != self._vm.visibility.value:
                 vis_select.value = self._vm.visibility.value
+
+            draft_badge = self.query_one("#draft-badge", Static)
+            if self._vm.active_draft_id:
+                draft_badge.update(
+                    self._translator.t(
+                        "create_note.editing_draft_badge",
+                        draft_id=self._vm.active_draft_id,
+                    )
+                )
+                draft_badge.display = True
+            else:
+                draft_badge.display = False
 
             reply_box = self.query_one("#reply-preview", Static)
             if self._vm.reply_id:
@@ -211,8 +303,48 @@ class CreateNoteScreen(Screen[None]):
             has_target = bool(self._vm.reply_id or self._vm.renote_id)
             self.query_one("#btn-clear-targets", Button).display = has_target
             self.query_one("#btn-submit", Button).disabled = self._vm.is_submitting
+            self.query_one("#btn-save-draft", Button).disabled = (
+                self._vm.is_submitting or not self._vm.is_logged_in
+            )
+            self.query_one("#btn-drafts", Button).disabled = not self._vm.is_logged_in
+
+            # Direct-post recipient panel (only visible when visibility == SPECIFIED)
+            is_direct = self._vm.visibility is Visibility.SPECIFIED
+            self.query_one("#direct-users-box", Vertical).display = is_direct
+            if is_direct:
+                self._render_direct_users()
         finally:
             self._syncing_widgets = False
+
+    def _render_direct_users(self) -> None:
+        instance = self._vm.current_instance
+        selected = self._vm.visible_users
+        self._visible_user_ids_rendered = [u.id for u in selected]
+
+        sel_empty = self.query_one("#direct-users-empty", Static)
+        sel_list = self.query_one("#direct-selected-list", OptionList)
+        sel_empty.display = len(selected) == 0
+        sel_list.display = len(selected) > 0
+        sel_list.clear_options()
+        if selected:
+            sel_list.add_options(
+                [Option(Text(f"{u.display_name} ({u.acct(instance)})")) for u in selected]
+            )
+            sel_list.highlighted = 0
+        self.query_one("#btn-remove-direct-user", Button).disabled = len(selected) == 0
+
+        results = self._vm.user_search_results
+        self._search_users_rendered = list(results)
+        res_empty = self.query_one("#direct-search-empty", Static)
+        res_list = self.query_one("#direct-search-results", OptionList)
+        res_empty.display = len(results) == 0
+        res_list.display = len(results) > 0
+        res_list.clear_options()
+        if results:
+            res_list.add_options(
+                [Option(Text(f"{u.display_name} ({u.acct(instance)})")) for u in results]
+            )
+            res_list.highlighted = 0
 
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
         if self._syncing_widgets:
@@ -226,19 +358,49 @@ class CreateNoteScreen(Screen[None]):
         if event.input.id == "inp-cw":
             self._vm.set_cw(event.value)
 
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "inp-user-search":
+            self.run_worker(
+                partial(self._vm.search_users, event.value),
+                exclusive=True,
+                group="user_search",
+            )
+
     def on_select_changed(self, event: Select.Changed) -> None:
         if self._syncing_widgets or event.value is Select.BLANK:
             return
         if event.select.id == "sel-visibility" and isinstance(event.value, str):
             self._vm.set_visibility(Visibility.parse(event.value))
 
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        idx = event.option_index
+        if event.option_list.id == "direct-search-results":
+            if 0 <= idx < len(self._search_users_rendered):
+                self._vm.add_visible_user(self._search_users_rendered[idx])
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         btn_id = event.button.id or ""
         if btn_id == "btn-back":
             self.action_go_back()
+        elif btn_id == "btn-drafts":
+            self.app.push_screen(DraftsModal(self._vm, self._translator))
+        elif btn_id == "btn-save-draft":
+            self.run_worker(self._vm.save_as_draft, exclusive=True, group="note_submit")
         elif btn_id == "btn-clear-targets":
             self._vm.set_reply_target(None)
             self._vm.set_renote_target(None)
+        elif btn_id == "btn-search-users":
+            query = self.query_one("#inp-user-search", Input).value
+            self.run_worker(
+                partial(self._vm.search_users, query),
+                exclusive=True,
+                group="user_search",
+            )
+        elif btn_id == "btn-remove-direct-user":
+            sel_list = self.query_one("#direct-selected-list", OptionList)
+            idx = sel_list.highlighted
+            if idx is not None and 0 <= idx < len(self._visible_user_ids_rendered):
+                self._vm.remove_visible_user(self._visible_user_ids_rendered[idx])
         elif btn_id == "btn-kaomoji":
             self._vm.insert_random_kaomoji()
         elif btn_id == "btn-emoji":
@@ -252,7 +414,31 @@ class CreateNoteScreen(Screen[None]):
         self.run_worker(self._vm.submit, exclusive=True, group="note_submit")
 
     def action_go_back(self) -> None:
-        self.app.pop_screen()
+        if not self._vm.has_unsaved_content:
+            self.app.pop_screen()
+            return
+
+        options: list[tuple[str, str, str]] = []
+        if self._vm.is_logged_in:
+            options.append(
+                ("save_draft", self._translator.t("create_note.leave_save_draft"), "primary")
+            )
+        options.append(("discard", self._translator.t("create_note.leave_discard"), "error"))
+        options.append(("cancel", self._translator.t("create_note.leave_continue"), "default"))
+
+        modal = ConfirmModal(
+            title=self._translator.t("create_note.leave_title"),
+            message=self._translator.t("create_note.leave_message"),
+            options=options,  # type: ignore[arg-type]
+            cancel_value="cancel",
+        )
+        self.app.push_screen(modal, callback=self._on_leave_confirm)
+
+    def _on_leave_confirm(self, choice: str | None) -> None:
+        if choice == "save_draft":
+            self.run_worker(self._vm.save_as_draft, exclusive=True, group="note_submit")
+        elif choice == "discard":
+            self.run_worker(self._vm.discard_current, exclusive=True, group="note_submit")
 
 
 def _snippet(text: str | None, max_len: int = 60) -> str:
