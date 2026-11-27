@@ -70,11 +70,24 @@ def test_pure_renote_omits_stats_and_visibility_badges_are_shown() -> None:
         visibility=Visibility.SPECIFIED,
     )
 
-    # Pure renote row in TL list has no RN:/Re:/★: line, while showing visibility badge of target
+    # Pure renote row in TL list displays the renoted target note's stats & visibility badge
     rn_item_widget = NoteListItem(NoteViewItem.from_note(pure_rn), tr)
     rn_preview = rn_item_widget._build_preview_text().plain
-    assert "RN:" not in rn_preview
+    assert "RN:4  Re:2  ★:7" in rn_preview
     assert "🔒鍵" in rn_preview
+
+    # Pure renote without an embedded target omits the stats line
+    dangling_rn = Note(
+        id="n_rn_dangling",
+        instance="misskey.io",
+        created_at="2026-01-01T00:01:00Z",
+        user=User(id="u1", username="alice", name="Alice"),
+        text=None,
+        renote_id="missing_id",
+        renote=None,
+    )
+    dangling_preview = NoteListItem(NoteViewItem.from_note(dangling_rn), tr)._build_preview_text().plain
+    assert "RN:" not in dangling_preview
 
     home_preview = NoteListItem(NoteViewItem.from_note(home_note), tr)._build_preview_text().plain
     assert "🏠ホーム" in home_preview
@@ -83,11 +96,22 @@ def test_pure_renote_omits_stats_and_visibility_badges_are_shown() -> None:
     dm_preview = NoteListItem(NoteViewItem.from_note(dm_note), tr)._build_preview_text().plain
     assert "✉ダイレクト" in dm_preview
 
-    # Detail panel for pure renote omits stats on the outer renote header, keeps original note's stats
+    # Detail panel for pure renote omits stats on the outer renote header, keeps original note's stats,
+    # and shows visibility only in the metadata line (not duplicated beside the author name).
     detail = NoteDetailPanel(tr)
     detail_text = detail._format_note_tree(NoteViewItem.from_note(pure_rn)).plain
     assert detail_text.count("RN:") == 1
     assert "RN: 4" in detail_text
+    assert "[🔒鍵] Bob" not in detail_text
+    assert "🔒鍵" in detail_text
+
+    home_detail = detail._format_note_tree(NoteViewItem.from_note(home_note)).plain
+    first_line = home_detail.splitlines()[0]
+    assert "🏠ホーム" not in first_line
+    assert "🏠ホーム" in home_detail.splitlines()[1]
+
+    # NoteListItem has a bottom border separator in CSS
+    assert "border-bottom:" in NoteListItem.DEFAULT_CSS
 
 
 def _build_full_ux_mock(tmp_path: Path):

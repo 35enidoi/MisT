@@ -34,6 +34,13 @@ def _append_visibility_badge(
 class NoteListItem(ListItem):
     """Single compact row representing a note in the timeline ListView."""
 
+    DEFAULT_CSS = """
+    NoteListItem {
+        padding: 0 1;
+        border-bottom: solid $primary 45%;
+    }
+    """
+
     def __init__(self, item: NoteViewItem, translator: Translator) -> None:
         super().__init__()
         self.note_id = item.note_id
@@ -88,8 +95,8 @@ class NoteListItem(ListItem):
         else:
             text.append("(empty)", style="dim")
 
-        # Pure renotes do not carry their own reaction/renote/reply counts on the TL row.
-        if not item.is_pure_renote:
+        # Show stats for the displayed target note (for pure renotes, the renoted original note).
+        if not item.is_pure_renote or item.renote is not None:
             total_reactions = sum(count for _, count in target.reactions)
             text.append(
                 f"\nRN:{target.renote_count}  Re:{target.replies_count}  ★:{total_reactions}",
@@ -132,12 +139,14 @@ class NoteDetailPanel(VerticalScroll):
         # Pure renotes cannot be reacted/renoted/replied to directly; show a concise
         # renote header without stats and render the original note below.
         if item.is_pure_renote:
-            _append_visibility_badge(out, item.visibility, self._translator)
             out.append(
                 self._translator.t("timeline.renote_by", author=item.author_display_name),
                 style="bold cyan",
             )
             out.append(f"  {item.author_acct}", style="dim")
+            if item.visibility is not Visibility.PUBLIC:
+                vis_label = self._translator.t(f"timeline.vis_badge.{item.visibility.value}")
+                out.append(f"  [{vis_label}]", style="dim")
             if item.created_at:
                 out.append(f"  ({item.created_at})", style="dim")
             out.append("\n")
@@ -146,7 +155,6 @@ class NoteDetailPanel(VerticalScroll):
                 out.append(self._format_note_tree(item.renote))
             return out
 
-        _append_visibility_badge(out, item.visibility, self._translator)
         out.append(item.author_display_name, style="bold")
         out.append(f"  {item.author_acct}\n", style="dim")
 
