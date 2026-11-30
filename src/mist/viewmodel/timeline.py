@@ -198,6 +198,13 @@ class TimelineViewModel(BaseViewModel):
     def can_select_timeline(self, timeline: TimelineType) -> bool:
         return not timeline.requires_auth or self._model.is_logged_in
 
+    def ensure_logged_in(self) -> bool:
+        """Check auth state and emit AUTH_REQUIRED error feedback when logged out."""
+        if self._model.is_logged_in:
+            return True
+        self._notify_error(ErrorCode.AUTH_REQUIRED)
+        return False
+
     def should_auto_load_more(self) -> bool:
         """Return True when selection is near the tail and older notes should be fetched."""
         if not self.can_auto_load_more_from_scroll():

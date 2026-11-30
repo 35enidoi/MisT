@@ -358,3 +358,80 @@ async def test_timeline_splitter_resize_and_quit_confirmation(tmp_path: Path) ->
         app.screen.query_one("#confirm-confirm", Button).press()
         await pilot.pause()
         assert app._exit is True
+
+
+async def test_guest_mode_disables_auth_only_buttons_and_actions(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/meta":
+            return httpx.Response(200, json={"name": "GuestKey", "version": "2026.3"})
+        if path == "/api/i":
+            return httpx.Response(200, json={"id": "u1", "username": "alice", "name": "Alice"})
+        if path in ("/api/notes/local-timeline", "/api/notes/timeline"):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "n1",
+                        "createdAt": "2026-01-01T00:00:00Z",
+                        "text": "public note",
+                        "visibility": "public",
+                        "user": {"id": "u2", "username": "bob", "name": "Bob"},
+                    }
+                ],
+            )
+        return httpx.Response(404)
+
+    api = MisskeyApiClient(client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    model = AppModel(config=ConfigRepository(config_dir=tmp_path), api=api)
+    app = MistTuiApp(model=model, open_browser=lambda _url: None)
+
+    auth_only_ids = (
+        "#btn-tl-HTL",
+        "#btn-tl-STL",
+        "#btn-new-note",
+        "#btn-notifications",
+        "#btn-act-rn",
+        "#btn-act-react",
+        "#btn-act-reply",
+        "#btn-act-quote",
+    )
+    guest_allowed_ids = (
+        "#btn-tl-LTL",
+        "#btn-tl-GTL",
+        "#btn-refresh",
+        "#btn-config",
+    )
+
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(app.screen, TimelineScreen)
+        assert app.model.is_logged_in is False
+        assert app.timeline_vm.target_note_id == "n1"
+
+        # All auth-only buttons are disabled in guest mode
+        for btn_id in auth_only_ids:
+            assert app.screen.query_one(btn_id, Button).disabled is True, f"{btn_id} should be disabled"
+        for btn_id in guest_allowed_ids:
+            assert app.screen.query_one(btn_id, Button).disabled is False, f"{btn_id} should be enabled"
+
+        # Auth-only shortcuts do not open screens or switch to HTL/STL while logged out
+        for key in ("n", "f", "e", "a", "u", "b", "1", "3"):
+            await pilot.press(key)
+            await pilot.pause()
+            assert isinstance(app.screen, TimelineScreen)
+
+        # Logging in enables all auth-only buttons (after timeline has a selected note)
+        await model.register_account_with_token("misskey.io", "tok-guest-to-auth")
+        await app.timeline_vm.refresh()
+        await pilot.pause()
+        await pilot.pause()
+        for btn_id in auth_only_ids:
+            assert app.screen.query_one(btn_id, Button).disabled is False, f"{btn_id} should be enabled after login"
+
+        # Logging out disables them again immediately
+        model.logout()
+        await pilot.pause()
+        for btn_id in auth_only_ids:
+            assert app.screen.query_one(btn_id, Button).disabled is True, f"{btn_id} should be disabled after logout"

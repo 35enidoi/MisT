@@ -249,6 +249,24 @@ class TimelineScreen(Screen[None]):
             msg = self._translator.t(event.code, **event.params)
             self.notify(msg, severity="information")
 
+    _AUTH_REQUIRED_ACTIONS: frozenset[str] = frozenset(
+        {
+            "new_note",
+            "open_notifications",
+            "renote_selected",
+            "react_selected",
+            "reply_selected",
+            "quote_selected",
+            "tl_htl",
+            "tl_stl",
+        }
+    )
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action in self._AUTH_REQUIRED_ACTIONS and not self._vm.is_logged_in:
+            return False
+        return True
+
     def _render_chrome(self) -> None:
         account_str = (
             self._vm.current_account_label
@@ -268,17 +286,26 @@ class TimelineScreen(Screen[None]):
         )
         self.query_one("#tl-status", Static).update(status_text)
 
+        logged_in = self._vm.is_logged_in
         for tl in self._vm.available_timelines:
             btn = self.query_one(f"#btn-tl-{tl.value}", Button)
+            can_select = self._vm.can_select_timeline(tl)
             btn.variant = "success" if tl == self._vm.current_timeline else "default"
-            lock_prefix = "" if self._vm.can_select_timeline(tl) else "🔒"
+            btn.disabled = not can_select
+            lock_prefix = "" if can_select else "🔒"
             btn.label = f"{lock_prefix}{tl.value}"
 
-        has_target = self._vm.target_note_id is not None
-        for act_id in ("#btn-act-rn", "#btn-act-react", "#btn-act-reply", "#btn-act-quote"):
-            self.query_one(act_id, Button).disabled = not has_target
+        self.query_one("#btn-new-note", Button).disabled = not logged_in
+        self.query_one("#btn-notifications", Button).disabled = not logged_in
+        self._update_note_action_buttons()
+        self.refresh_bindings()
 
         self.query_one("#note-detail-pane", NoteDetailPanel).show_note(self._vm.selected_note)
+
+    def _update_note_action_buttons(self) -> None:
+        can_act = self._vm.is_logged_in and self._vm.target_note_id is not None
+        for act_id in ("#btn-act-rn", "#btn-act-react", "#btn-act-reply", "#btn-act-quote"):
+            self.query_one(act_id, Button).disabled = not can_act
 
     def _schedule_list_sync(self, *, force: bool = False) -> None:
         """Coalesce list DOM updates without cancelling in-flight clear/extend operations."""
@@ -357,9 +384,7 @@ class TimelineScreen(Screen[None]):
                 list_view.index = idx
             finally:
                 self._syncing_list = False
-        has_target = self._vm.target_note_id is not None
-        for act_id in ("#btn-act-rn", "#btn-act-react", "#btn-act-reply", "#btn-act-quote"):
-            self.query_one(act_id, Button).disabled = not has_target
+        self._update_note_action_buttons()
         self.query_one("#note-detail-pane", NoteDetailPanel).show_note(self._vm.selected_note)
 
     def _maybe_auto_load_more(self, *, from_scroll: bool = False) -> None:
@@ -420,28 +445,40 @@ class TimelineScreen(Screen[None]):
         self.run_worker(self._vm.load_more, exclusive=True, group="tl_fetch")
 
     def action_new_note(self) -> None:
+        if not self._vm.ensure_logged_in():
+            return
         self._on_open_create_note(None, None)
 
     def action_open_notifications(self) -> None:
+        if not self._vm.ensure_logged_in():
+            return
         self._on_open_notifications()
 
     def action_open_config(self) -> None:
         self._on_open_config()
 
     def action_renote_selected(self) -> None:
+        if not self._vm.ensure_logged_in():
+            return
         self.run_worker(self._vm.renote_selected, exclusive=True, group="tl_act")
 
     def action_react_selected(self) -> None:
+        if not self._vm.ensure_logged_in():
+            return
         target = self._vm.target_note_id
         if target is not None:
             self._on_open_reaction_select(target)
 
     def action_reply_selected(self) -> None:
+        if not self._vm.ensure_logged_in():
+            return
         target = self._vm.target_note_id
         if target is not None:
             self._on_open_create_note(target, None)
 
     def action_quote_selected(self) -> None:
+        if not self._vm.ensure_logged_in():
+            return
         target = self._vm.target_note_id
         if target is not None:
             self._on_open_create_note(None, target)

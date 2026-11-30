@@ -42,7 +42,9 @@ def _build_paginated_model(tmp_path: Path):
         )
         if path == "/api/meta":
             return httpx.Response(200, json={"name": "NavKey", "version": "2026.1"})
-        if path == "/api/notes/local-timeline":
+        if path == "/api/i":
+            return httpx.Response(200, json={"id": "u1", "username": "alice", "name": "Alice"})
+        if path in ("/api/notes/local-timeline", "/api/notes/timeline"):
             tl_requests.append(body)
             until_id = body.get("untilId")
             if until_id is None:
@@ -148,6 +150,10 @@ async def test_arrow_key_navigation_on_timeline_config_and_create_note(tmp_path:
         assert app.focused is app.screen.query_one("#sel-theme", Select)
 
         await pilot.press("escape")
+        await pilot.pause()
+
+        # Sign in so CreateNoteScreen can be opened to verify TextArea arrow boundaries
+        await model.register_account_with_token("misskey.io", "tok-nav")
         await pilot.pause()
 
         # Test TextArea row-boundary behavior on CreateNoteScreen
