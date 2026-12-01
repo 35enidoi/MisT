@@ -317,7 +317,7 @@ class TimelineScreen(Screen[None]):
 
     async def _drain_list_sync(self) -> None:
         try:
-            while self._list_sync_dirty and self.is_mounted:
+            while self._list_sync_dirty and self.is_attached:
                 force = self._list_sync_force
                 self._list_sync_dirty = False
                 self._list_sync_force = False
@@ -326,7 +326,7 @@ class TimelineScreen(Screen[None]):
             self._list_sync_running = False
 
     async def _sync_note_list(self, *, force: bool = False) -> None:
-        if not self.is_mounted:
+        if not self.is_attached:
             return
         notes = self._vm.notes
         signature = tuple(
@@ -358,7 +358,7 @@ class TimelineScreen(Screen[None]):
                     )
                 else:
                     await list_view.clear()
-                    if not self.is_mounted or not list_view.is_attached:
+                    if not self.is_attached or not list_view.is_attached:
                         return
                     if notes:
                         await list_view.extend(
@@ -368,7 +368,7 @@ class TimelineScreen(Screen[None]):
             finally:
                 self._syncing_list = False
 
-        if not self.is_mounted or not list_view.is_attached:
+        if not self.is_attached or not list_view.is_attached:
             return
         self._sync_selection_only()
         if notes and not self._initial_focus_done:

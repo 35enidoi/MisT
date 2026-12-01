@@ -7,14 +7,15 @@ import webbrowser
 from collections.abc import Callable
 from functools import partial
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import Screen
-from textual.widgets import Button, Footer, Header, Input, ListItem, ListView, Select, Static
+from textual.widgets import Button, Footer, Header, Input, OptionList, Select, Static
+from textual.widgets.option_list import Option
 
 from mist.i18n.translator import Translator
-from mist.model.domain import AccountConfig
 from mist.view.tui.widgets.icon_widget import InstanceIconWidget
 from mist.viewmodel.base import (
     ErrorFeedbackEvent,
@@ -36,25 +37,6 @@ def _try_open_browser(url: str) -> None:
         browser.open(url)
     except webbrowser.Error:
         logger.debug("No graphical browser available to open %s", url)
-
-
-class _AccountListItem(ListItem):
-    def __init__(self, account: AccountConfig, label_text: str) -> None:
-        super().__init__()
-        self.account_id = account.account_id
-        self._label_text = label_text
-
-    def compose(self) -> ComposeResult:
-        yield Static(self._label_text, markup=False)
-
-
-class _DeckListItem(ListItem):
-    def __init__(self, reaction: str) -> None:
-        super().__init__()
-        self.reaction = reaction
-
-    def compose(self) -> ComposeResult:
-        yield Static(self.reaction, markup=False)
 
 
 class ConfigScreen(Screen[None]):
@@ -133,17 +115,15 @@ class ConfigScreen(Screen[None]):
         self._on_open_deck_picker = on_open_deck_picker
         self._open_browser = open_browser
         self._unsub: Callable[[], None] | None = None
+        self._account_ids_rendered: list[str] = []
+        self._deck_items_rendered: list[str] = []
         self._selected_account_id: str | None = None
         self._selected_deck_reaction: str | None = None
         self._suppress_select_events = False
-        self._acc_sync_running = False
-        self._acc_sync_dirty = False
-        self._deck_sync_running = False
-        self._deck_sync_dirty = False
 
     def compose(self) -> ComposeResult:
         yield Header()
-        with VerticalScroll(id="config-scroll"):
+        with VerticalScroll(id="config-scroll", can_focus=False):
             with Horizontal(classes="form-row"):
                 yield Button(self._translator.t("common.back"), id="btn-back", variant="primary")
 
@@ -190,7 +170,7 @@ class ConfigScreen(Screen[None]):
                     id="accounts-empty",
                     markup=False,
                 )
-                yield ListView(id="account-list")
+                yield OptionList(id="account-list")
                 with Horizontal(classes="form-row"):
                     yield Button(self._translator.t("config.account_use"), id="btn-acc-use")
                     yield Button(
@@ -216,7 +196,7 @@ class ConfigScreen(Screen[None]):
                     id="deck-empty",
                     markup=False,
                 )
-                yield ListView(id="deck-list")
+                yield OptionList(id="deck-list")
                 with Horizontal(classes="form-row"):
                     yield Input(
                         placeholder=self._translator.t("config.deck_placeholder"),
@@ -305,11 +285,11 @@ class ConfigScreen(Screen[None]):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one("#config-scroll", VerticalScroll).can_focus = False
         self._unsub = self._vm.subscribe(self._on_vm_event)
         self._render_state()
-        self._schedule_accounts_rebuild()
-        self._schedule_deck_rebuild()
+        self._render_accounts()
+        self._render_deck()
+        self.query_one("#btn-back", Button).focus()
 
     def on_unmount(self) -> None:
         if self._unsub is not None:
@@ -318,22 +298,25 @@ class ConfigScreen(Screen[None]):
 
     def on_screen_resume(self) -> None:
         self._render_state()
-        self._schedule_deck_rebuild()
+        self._render_accounts()
+        self._render_deck()
 
     def _on_vm_event(self, event: ViewModelEvent) -> None:
         if isinstance(event, StateChangedEvent):
             if event.scope == "lang_changed":
                 self._on_language_changed(self._vm.lang)
                 self._refresh_translations()
+                self._render_accounts()
             self._render_state()
             if event.scope in (
                 "accounts_changed",
                 "default_account_changed",
                 "account_changed",
+                "instance_changed",
                 "logged_out",
             ):
-                self._schedule_accounts_rebuild()
-                self._schedule_deck_rebuild()
+                self._render_accounts()
+                self._render_deck()
         elif isinstance(event, ErrorFeedbackEvent):
             msg = self._translator.translate_error(event.code, event.params, event.detail)
             self.notify(msg, severity="error")
@@ -453,64 +436,28 @@ class ConfigScreen(Screen[None]):
         else:
             miauth_label.update("")
 
-    def _schedule_accounts_rebuild(self) -> None:
-        self._acc_sync_dirty = True
-        if not self._acc_sync_running:
-            self._acc_sync_running = True
-            self.run_worker(self._drain_accounts_rebuild, exclusive=False, group="acc_list")
-
-    async def _drain_accounts_rebuild(self) -> None:
-        try:
-            while self._acc_sync_dirty and self.is_mounted:
-                self._acc_sync_dirty = False
-                await self._rebuild_accounts()
-        finally:
-            self._acc_sync_running = False
-
-    def _schedule_deck_rebuild(self) -> None:
-        self._deck_sync_dirty = True
-        if not self._deck_sync_running:
-            self._deck_sync_running = True
-            self.run_worker(self._drain_deck_rebuild, exclusive=False, group="deck_list")
-
-    async def _drain_deck_rebuild(self) -> None:
-        try:
-            while self._deck_sync_dirty and self.is_mounted:
-                self._deck_sync_dirty = False
-                await self._rebuild_deck()
-        finally:
-            self._deck_sync_running = False
-
-    async def _rebuild_accounts(self) -> None:
-        if not self.is_mounted:
-            return
+    def _render_accounts(self) -> None:
         accounts = self._vm.accounts
+        self._account_ids_rendered = [acc.account_id for acc in accounts]
         empty_widget = self.query_one("#accounts-empty", Static)
-        list_view = self.query_one("#account-list", ListView)
-        if not list_view.is_attached:
-            return
+        option_list = self.query_one("#account-list", OptionList)
         empty_widget.display = len(accounts) == 0
-        list_view.display = len(accounts) > 0
+        option_list.display = len(accounts) > 0
 
-        await list_view.clear()
-        if not self.is_mounted or not list_view.is_attached:
-            return
-        items: list[_AccountListItem] = []
-        for acc in accounts:
-            badges = ""
-            if acc.account_id == self._vm.current_account_id:
-                badges += self._translator.t("config.active_badge")
-            if acc.account_id == self._vm.default_account_id:
-                badges += self._translator.t("config.default_badge")
-            items.append(_AccountListItem(acc, f"{acc.label}{badges}"))
-        if items:
-            await list_view.extend(items)
-            if self._selected_account_id not in {a.account_id for a in accounts}:
-                self._selected_account_id = accounts[0].account_id
-            for idx, acc in enumerate(accounts):
-                if acc.account_id == self._selected_account_id:
-                    list_view.index = idx
-                    break
+        option_list.clear_options()
+        if accounts:
+            options: list[Option] = []
+            for acc in accounts:
+                badges = ""
+                if acc.account_id == self._vm.current_account_id:
+                    badges += self._translator.t("config.active_badge")
+                if acc.account_id == self._vm.default_account_id:
+                    badges += self._translator.t("config.default_badge")
+                options.append(Option(Text(f"{acc.label}{badges}")))
+            option_list.add_options(options)
+            if self._selected_account_id not in self._account_ids_rendered:
+                self._selected_account_id = self._account_ids_rendered[0]
+            option_list.highlighted = self._account_ids_rendered.index(self._selected_account_id)
         else:
             self._selected_account_id = None
 
@@ -519,25 +466,22 @@ class ConfigScreen(Screen[None]):
         self.query_one("#btn-acc-default", Button).disabled = not has_selection
         self.query_one("#btn-acc-delete", Button).disabled = not has_selection
 
-    async def _rebuild_deck(self) -> None:
-        if not self.is_mounted:
-            return
+    def _render_deck(self) -> None:
         deck = self._vm.reaction_deck
+        self._deck_items_rendered = list(deck)
         empty_widget = self.query_one("#deck-empty", Static)
-        list_view = self.query_one("#deck-list", ListView)
-        if not list_view.is_attached:
-            return
+        option_list = self.query_one("#deck-list", OptionList)
         empty_widget.display = len(deck) == 0
-        list_view.display = len(deck) > 0
+        option_list.display = len(deck) > 0
 
-        await list_view.clear()
-        if not self.is_mounted or not list_view.is_attached:
-            return
+        option_list.clear_options()
         if deck:
-            await list_view.extend([_DeckListItem(item) for item in deck])
-            if self._selected_deck_reaction not in deck:
-                self._selected_deck_reaction = deck[0]
-            list_view.index = deck.index(self._selected_deck_reaction)
+            option_list.add_options([Option(Text(item)) for item in deck])
+            if self._selected_deck_reaction not in self._deck_items_rendered:
+                self._selected_deck_reaction = self._deck_items_rendered[0]
+            option_list.highlighted = self._deck_items_rendered.index(
+                self._selected_deck_reaction
+            )
         else:
             self._selected_deck_reaction = None
 
@@ -545,11 +489,25 @@ class ConfigScreen(Screen[None]):
             not self._vm.is_logged_in or self._selected_deck_reaction is None
         )
 
-    def on_list_view_highlighted(self, event: ListView.Highlighted) -> None:
-        if isinstance(event.item, _AccountListItem):
-            self._selected_account_id = event.item.account_id
-        elif isinstance(event.item, _DeckListItem):
-            self._selected_deck_reaction = event.item.reaction
+    def on_option_list_option_highlighted(
+        self,
+        event: OptionList.OptionHighlighted,
+    ) -> None:
+        idx = event.option_index
+        if event.option_list.id == "account-list" and 0 <= idx < len(self._account_ids_rendered):
+            self._selected_account_id = self._account_ids_rendered[idx]
+        elif event.option_list.id == "deck-list" and 0 <= idx < len(self._deck_items_rendered):
+            self._selected_deck_reaction = self._deck_items_rendered[idx]
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        idx = event.option_index
+        if event.option_list.id == "account-list" and 0 <= idx < len(self._account_ids_rendered):
+            self._selected_account_id = self._account_ids_rendered[idx]
+            self.run_worker(
+                partial(self._vm.select_account, self._selected_account_id),
+                exclusive=True,
+                group="cfg_io",
+            )
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if self._suppress_select_events or event.value is Select.BLANK:

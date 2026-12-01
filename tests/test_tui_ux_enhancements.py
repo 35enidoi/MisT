@@ -12,6 +12,7 @@ from mist.model.app_model import AppModel
 from mist.model.config import ConfigRepository
 from mist.model.domain import Note, User, Visibility
 from mist.view.tui.app import MistTuiApp
+from mist.view.tui.screens.config import ConfigScreen
 from mist.view.tui.screens.confirm_modal import ConfirmModal
 from mist.view.tui.screens.create_note import CreateNoteScreen
 from mist.view.tui.screens.drafts_modal import DraftsModal
@@ -435,3 +436,37 @@ async def test_guest_mode_disables_auth_only_buttons_and_actions(tmp_path: Path)
         await pilot.pause()
         for btn_id in auth_only_ids:
             assert app.screen.query_one(btn_id, Button).disabled is True, f"{btn_id} should be disabled after logout"
+
+
+async def test_config_screen_renders_accounts_synchronously_and_supports_arrow_walk(
+    tmp_path: Path,
+) -> None:
+    model, _, _ = _build_full_ux_mock(tmp_path)
+    app = MistTuiApp(model=model, open_browser=lambda _url: None)
+
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        await pilot.press("c")
+        await pilot.pause()
+        assert isinstance(app.screen, ConfigScreen)
+
+        # Initial focus lands on Back button, not on the outer VerticalScroll container
+        assert app.focused is app.screen.query_one("#btn-back", Button)
+
+        # Account OptionList is populated immediately on mount (never skipped by is_mounted=False)
+        acc_list = app.screen.query_one("#account-list", OptionList)
+        assert acc_list.display is True
+        assert app.screen.query_one("#accounts-empty", Static).display is False
+        assert acc_list.option_count == 1
+        assert "[使用中]" in acc_list.get_option_at_index(0).prompt.plain
+
+        # Arrow down advances through sections instead of stalling on #config-scroll
+        await pilot.press("down")
+        await pilot.pause()
+        assert app.focused is app.screen.query_one("#btn-refresh-meta", Button)
+
+        # Connecting unauthenticated to an instance refreshes account badges immediately
+        app.screen.query_one("#btn-connect", Button).press()
+        await pilot.pause()
+        await pilot.pause()
+        assert "[使用中]" not in acc_list.get_option_at_index(0).prompt.plain

@@ -107,7 +107,7 @@ class CreateNoteScreen(Screen[None]):
 
     def compose(self) -> ComposeResult:
         yield Header()
-        with VerticalScroll(id="create-scroll"):
+        with VerticalScroll(id="create-scroll", can_focus=False):
             with Horizontal(classes="action-row"):
                 yield Button(self._translator.t("common.back"), id="btn-back")
                 yield Button(
@@ -210,9 +210,9 @@ class CreateNoteScreen(Screen[None]):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one("#create-scroll", VerticalScroll).can_focus = False
         self._unsub = self._vm.subscribe(self._on_vm_event)
         self._sync_from_vm()
+        self.query_one("#ta-note-text", TextArea).focus()
 
     def on_unmount(self) -> None:
         if self._unsub is not None:

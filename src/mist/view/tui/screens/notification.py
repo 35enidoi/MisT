@@ -237,14 +237,14 @@ class NotificationScreen(Screen[None]):
 
     async def _drain_list_rebuild(self) -> None:
         try:
-            while self._list_sync_dirty and self.is_mounted:
+            while self._list_sync_dirty and self.is_attached:
                 self._list_sync_dirty = False
                 await self._rebuild_list()
         finally:
             self._list_sync_running = False
 
     async def _rebuild_list(self) -> None:
-        if not self.is_mounted:
+        if not self.is_attached:
             return
         items = self._vm.notifications
         empty = self.query_one("#ntf-empty", Static)
@@ -257,7 +257,7 @@ class NotificationScreen(Screen[None]):
         self._syncing_list = True
         try:
             await list_view.clear()
-            if not self.is_mounted or not list_view.is_attached:
+            if not self.is_attached or not list_view.is_attached:
                 return
             if items:
                 await list_view.extend(
@@ -268,7 +268,7 @@ class NotificationScreen(Screen[None]):
                     list_view.index = idx
         finally:
             self._syncing_list = False
-        if self.is_mounted:
+        if self.is_attached:
             self._render_selected_detail()
 
     def _render_selected_detail(self) -> None:

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import httpx
 from PIL import Image
-from textual.widgets import Button, Input, ListView, TextArea
+from textual.widgets import Button, Input, OptionList, TextArea
 
 from mist.model.api import MisskeyApiClient
 from mist.model.app_model import AppModel
@@ -213,7 +213,8 @@ async def test_tui_phase2_full_feature_parity(tmp_path: Path) -> None:
         app.screen.query_one("#btn-deck-add", Button).press()
         await pilot.pause()
         assert "👍" in app.config_vm.reaction_deck
-        assert len(app.screen.query_one("#deck-list", ListView).children) == 1
+        assert app.screen.query_one("#deck-list", OptionList).option_count == 1
+        assert app.screen.query_one("#account-list", OptionList).option_count == 1
 
         app.screen.query_one("#btn-deck-remove", Button).press()
         await pilot.pause()
