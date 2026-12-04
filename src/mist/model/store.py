@@ -132,6 +132,8 @@ class NotificationStore(Protocol):
         self,
         instance: str,
         notifications: Sequence[Notification],
+        *,
+        append: bool = False,
     ) -> None: ...
 
     def get_notifications(self, instance: str) -> list[Notification]: ...
@@ -357,14 +359,26 @@ class InMemoryNotificationStore:
         self,
         instance: str,
         notifications: Sequence[Notification],
+        *,
+        append: bool = False,
     ) -> None:
         copied = list(notifications)
         if self._note_store is not None:
             embedded_notes = [n.note for n in copied if n.note is not None]
             if embedded_notes:
                 self._note_store.upsert_notes(embedded_notes)
-        self._notifications[instance] = copied
-        self.events.emit(NotificationsUpdatedEvent(instance=instance, count=len(copied)))
+        if append:
+            existing = list(self._notifications.get(instance, ()))
+            seen = {n.id for n in existing}
+            for item in copied:
+                if item.id and item.id not in seen:
+                    existing.append(item)
+                    seen.add(item.id)
+            merged = existing
+        else:
+            merged = copied
+        self._notifications[instance] = merged
+        self.events.emit(NotificationsUpdatedEvent(instance=instance, count=len(merged)))
 
     def get_notifications(self, instance: str) -> list[Notification]:
         items = self._notifications.get(instance, ())

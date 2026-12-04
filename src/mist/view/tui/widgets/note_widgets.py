@@ -2,14 +2,36 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import VerticalScroll
-from textual.widgets import ListItem, Static
+from textual.widgets import ListItem, ListView, Static
 
 from mist.i18n.translator import Translator
 from mist.model.domain import Visibility
+from mist.view.tui.css import NOTE_LIST_ITEM_CSS
 from mist.viewmodel.timeline import NoteViewItem
+
+
+class ScrollNotifyListView(ListView):
+    """ListView that notifies its owner when scrolled near the bottom."""
+
+    def __init__(
+        self,
+        *,
+        on_near_bottom: Callable[[], None],
+        id: str | None = None,
+    ) -> None:
+        super().__init__(id=id)
+        self._on_near_bottom = on_near_bottom
+
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        super().watch_scroll_y(old_value, new_value)
+        if new_value > old_value and self.max_scroll_y > 0:
+            if self.max_scroll_y - new_value <= 6:
+                self._on_near_bottom()
 
 _VISIBILITY_STYLES: dict[Visibility, str] = {
     Visibility.HOME: "bold cyan",
@@ -34,12 +56,7 @@ def _append_visibility_badge(
 class NoteListItem(ListItem):
     """Single compact row representing a note in the timeline ListView."""
 
-    DEFAULT_CSS = """
-    NoteListItem {
-        padding: 0 1;
-        border-bottom: solid $primary 45%;
-    }
-    """
+    DEFAULT_CSS = NOTE_LIST_ITEM_CSS
 
     def __init__(self, item: NoteViewItem, translator: Translator) -> None:
         super().__init__()

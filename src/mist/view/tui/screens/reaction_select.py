@@ -21,6 +21,8 @@ from textual.widgets.option_list import Option
 
 from mist.i18n.translator import Translator
 from mist.model.domain import Emoji
+from mist.view.tui.bindings import translate_screen_bindings
+from mist.view.tui.css import REACTION_SELECT_SCREEN_CSS
 from mist.viewmodel.base import (
     ActionCompletedEvent,
     ErrorFeedbackEvent,
@@ -40,50 +42,7 @@ class ReactionSelectScreen(Screen[None]):
         Binding("escape", "go_back", "Back"),
     ]
 
-    DEFAULT_CSS = """
-    ReactionSelectScreen {
-        layout: vertical;
-    }
-    #rx-header-row {
-        height: auto;
-        padding: 1 2 0 2;
-    }
-    #rx-mode-title {
-        text-style: bold;
-        padding: 0 1;
-    }
-    #rx-search-row {
-        height: auto;
-        padding: 1 2;
-    }
-    #rx-search-row Input {
-        width: 1fr;
-        margin-right: 1;
-    }
-    #rx-search-row Button {
-        margin-right: 1;
-    }
-    #rx-body {
-        height: 1fr;
-        padding: 0 2 1 2;
-    }
-    #rx-deck-pane {
-        width: 35%;
-        border-right: solid $primary;
-        padding-right: 1;
-    }
-    #rx-results-pane {
-        width: 65%;
-        padding-left: 1;
-    }
-    .pane-title {
-        text-style: bold;
-        margin-bottom: 1;
-    }
-    #rx-deck-list, #rx-results-list {
-        height: 1fr;
-    }
-    """
+    DEFAULT_CSS = REACTION_SELECT_SCREEN_CSS
 
     def __init__(
         self,
@@ -155,6 +114,7 @@ class ReactionSelectScreen(Screen[None]):
         yield Footer()
 
     def on_mount(self) -> None:
+        translate_screen_bindings(self, self._translator, {"go_back": "binding.back"})
         self._unsub = self._vm.subscribe(self._on_vm_event)
         self._render_deck()
         self._render_results()

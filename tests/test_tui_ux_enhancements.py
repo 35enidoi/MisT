@@ -12,13 +12,16 @@ from mist.model.app_model import AppModel
 from mist.model.config import ConfigRepository
 from mist.model.domain import Note, User, Visibility
 from mist.view.tui.app import MistTuiApp
+from mist.view.tui.css import NOTIFICATION_LIST_ITEM_CSS, TIMELINE_SCREEN_CSS
 from mist.view.tui.screens.config import ConfigScreen
 from mist.view.tui.screens.confirm_modal import ConfirmModal
 from mist.view.tui.screens.create_note import CreateNoteScreen
 from mist.view.tui.screens.drafts_modal import DraftsModal
+from mist.view.tui.screens.notification import NotificationScreen, _NotificationListItem
 from mist.view.tui.screens.timeline import TimelineScreen
 from mist.view.tui.widgets.note_widgets import NoteDetailPanel, NoteListItem
 from mist.view.tui.widgets.splitter import PaneSplitter
+from mist.viewmodel.base import InfoFeedbackEvent
 from mist.viewmodel.timeline import NoteViewItem
 
 
@@ -470,3 +473,151 @@ async def test_config_screen_renders_accounts_synchronously_and_supports_arrow_w
         await pilot.pause()
         await pilot.pause()
         assert "[使用中]" not in acc_list.get_option_at_index(0).prompt.plain
+
+
+async def test_tl_labels_bindings_translation_and_no_spurious_config_save(
+    tmp_path: Path,
+) -> None:
+    model, _, _ = _build_full_ux_mock(tmp_path)
+    app = MistTuiApp(model=model, open_browser=lambda _url: None)
+
+    saved_notices: list[InfoFeedbackEvent] = []
+    app.config_vm.subscribe(
+        lambda ev: saved_notices.append(ev)
+        if isinstance(ev, InfoFeedbackEvent) and ev.code == "config.frontend_config_saved"
+        else None
+    )
+
+    assert TimelineScreen.DEFAULT_CSS == TIMELINE_SCREEN_CSS
+    assert _NotificationListItem.DEFAULT_CSS == NOTIFICATION_LIST_ITEM_CSS
+    assert "border-bottom:" in NOTIFICATION_LIST_ITEM_CSS
+
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(app.screen, TimelineScreen)
+
+        # Japanese TL button labels & status bar
+        assert str(app.screen.query_one("#btn-tl-HTL", Button).label) == "ホーム"
+        assert str(app.screen.query_one("#btn-tl-LTL", Button).label) == "ローカル"
+        assert str(app.screen.query_one("#btn-tl-STL", Button).label) == "ソーシャル"
+        assert str(app.screen.query_one("#btn-tl-GTL", Button).label) == "グローバル"
+        assert "[ホーム]" in str(app.screen.query_one("#tl-status", Static).render())
+
+        # Japanese Footer/BINDINGS descriptions
+        r_desc = app.screen._bindings.key_to_bindings["r"][0].description
+        q_desc = app.screen._bindings.key_to_bindings["q"][0].description
+        assert r_desc == "更新"
+        assert q_desc == "終了"
+
+        # Opening ConfigScreen MUST NOT spuriously save frontend config / emit toast!
+        await pilot.press("c")
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(app.screen, ConfigScreen)
+        assert saved_notices == []
+        assert app.screen._bindings.key_to_bindings["escape"][0].description == "戻る"
+
+        # Explicitly changing theme saves once and emits toast
+        app.screen.query_one("#sel-theme", Select).value = "nord"
+        await pilot.pause()
+        assert len(saved_notices) == 1
+
+        # Switch language to English -> bindings & TL names update dynamically
+        app.screen.query_one("#sel-lang", Select).value = "en"
+        await pilot.pause()
+        assert app.screen._bindings.key_to_bindings["escape"][0].description == "Back"
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert isinstance(app.screen, TimelineScreen)
+        assert str(app.screen.query_one("#btn-tl-HTL", Button).label) == "Home"
+        assert str(app.screen.query_one("#btn-tl-STL", Button).label) == "Social"
+        assert app.screen._bindings.key_to_bindings["r"][0].description == "Refresh"
+        assert app.screen._bindings.key_to_bindings["q"][0].description == "Quit"
+
+
+async def test_notification_screen_auto_loads_and_supports_splitter(tmp_path: Path) -> None:
+    ntf_requests: list[dict] = []
+
+    def make_ntf(idx: int) -> dict:
+        return {
+            "id": f"ntf_{idx}",
+            "createdAt": f"2026-01-01T00:{idx:02d}:00Z",
+            "type": "follow",
+            "user": {"id": f"u{idx}", "username": f"user{idx}", "name": f"User {idx}"},
+        }
+
+    page1 = [make_ntf(i) for i in range(1, 11)]  # ntf_1..ntf_10
+    page2 = [make_ntf(i) for i in range(11, 15)]  # ntf_11..ntf_14
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        body = (
+            json.loads(request.content.decode("utf-8"))
+            if request.method == "POST" and request.content
+            else {}
+        )
+        if path == "/api/meta":
+            return httpx.Response(200, json={"name": "NtfKey"})
+        if path == "/api/i":
+            return httpx.Response(200, json={"id": "u0", "username": "alice", "name": "Alice"})
+        if path == "/api/notes/timeline":
+            return httpx.Response(200, json=[])
+        if path == "/api/i/notifications":
+            ntf_requests.append(body)
+            until_id = body.get("untilId")
+            if until_id is None:
+                return httpx.Response(200, json=page1)
+            if until_id == "ntf_10":
+                return httpx.Response(200, json=page2)
+            return httpx.Response(200, json=[])
+        return httpx.Response(404)
+
+    api = MisskeyApiClient(client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    config = ConfigRepository(config_dir=tmp_path)
+    acc = config.add_account(instance="misskey.io", token="tok-1", name="Alice", username="alice")
+    config.set_default_account(acc.account_id)
+    model = AppModel(config=config, api=api)
+    app = MistTuiApp(model=model, open_browser=lambda _url: None)
+
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        await pilot.press("f")
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(app.screen, NotificationScreen)
+        assert app.screen.query_one("#ntf-splitter", PaneSplitter) is not None
+        assert len(ntf_requests) == 1
+        assert len(app.notification_vm.notifications) == 10
+
+        # Splitter adjusts ratio and persists to tui.json
+        initial_ratio = app.screen.split_ratio
+        await pilot.press("]")
+        await pilot.pause()
+        assert app.screen.split_ratio > initial_ratio
+        assert app.config_vm.get_frontend_config("tui")["notification_split_ratio"] == round(
+            app.screen.split_ratio, 3
+        )
+
+        # Move down 4 items -> index 4 (5 remaining <= threshold 5): triggers auto load_more!
+        for _ in range(4):
+            await pilot.press("down")
+            await pilot.pause()
+        await pilot.pause()
+        assert len(ntf_requests) == 2
+        assert ntf_requests[1]["untilId"] == "ntf_10"
+        assert len(app.notification_vm.notifications) == 14
+        assert len(app.screen.query_one("#ntf-list", ListView).children) == 14
+
+        # Move down into empty tail -> stops spamming requests
+        for _ in range(5):
+            await pilot.press("down")
+            await pilot.pause()
+        await pilot.pause()
+        assert len(ntf_requests) == 3
+        assert app.notification_vm.has_more is False
+        for _ in range(2):
+            await pilot.press("down")
+            await pilot.pause()
+        assert len(ntf_requests) == 3

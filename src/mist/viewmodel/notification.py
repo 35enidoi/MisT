@@ -56,16 +56,27 @@ class NotificationViewItem:
         )
 
 
-class NotificationViewModel(BaseViewModel):
-    """Manages notification list, category filtering, selection, and target note actions."""
+DEFAULT_NOTIFICATION_AUTO_LOAD_THRESHOLD = 5
 
-    def __init__(self, model: AppModel) -> None:
+
+class NotificationViewModel(BaseViewModel):
+    """Manages notification list, category filtering, selection, pagination, and note actions."""
+
+    def __init__(
+        self,
+        model: AppModel,
+        *,
+        auto_load_threshold: int = DEFAULT_NOTIFICATION_AUTO_LOAD_THRESHOLD,
+    ) -> None:
         super().__init__()
         self._model = model
+        self._auto_load_threshold = max(0, auto_load_threshold)
         self._enabled_types: set[NotificationType] = set(NotificationType)
         self._items: list[NotificationViewItem] = []
         self._selected_id: str | None = None
         self._is_loading: bool = False
+        self._has_more: bool = True
+        self._failed_auto_load_until_id: str | None = None
 
         self._track_subscription(
             model.notification_store.events.subscribe(self._on_store_event)
@@ -85,6 +96,14 @@ class NotificationViewModel(BaseViewModel):
     @property
     def is_loading(self) -> bool:
         return self._is_loading
+
+    @property
+    def has_more(self) -> bool:
+        return self._has_more
+
+    @property
+    def auto_load_threshold(self) -> int:
+        return self._auto_load_threshold
 
     @property
     def enabled_types(self) -> frozenset[NotificationType]:
@@ -123,17 +142,78 @@ class NotificationViewModel(BaseViewModel):
             return None
         return selected.note.note_id
 
+    def _oldest_raw_id(self) -> str | None:
+        raw = self._model.notification_store.get_notifications(
+            self._model.current_instance
+        )
+        return raw[-1].id if raw else None
+
+    def should_auto_load_more(self) -> bool:
+        """Return True when selection is near the tail and older notifications should load."""
+        if not self.can_auto_load_more_from_scroll():
+            return False
+        idx = self.selected_index
+        if idx is None:
+            return False
+        remaining = len(self._items) - 1 - idx
+        return remaining <= self._auto_load_threshold
+
+    def can_auto_load_more_from_scroll(self) -> bool:
+        """Return True when scrolling near the bottom can safely trigger load_more."""
+        if self._is_loading or not self._has_more or not self._model.is_logged_in:
+            return False
+        oldest_id = self._oldest_raw_id()
+        if oldest_id is None or oldest_id == self._failed_auto_load_until_id:
+            return False
+        return True
+
     async def refresh(self, *, limit: int = 50) -> bool:
         if not self._model.is_logged_in:
             self._notify_error(ErrorCode.AUTH_REQUIRED)
             return False
 
+        self._has_more = True
+        self._failed_auto_load_until_id = None
         self._is_loading = True
         self._notify_state_changed("loading")
         try:
             await self._model.fetch_notifications(limit=limit)
             return True
         except MistError as exc:
+            self._notify_exception(exc)
+            return False
+        finally:
+            self._is_loading = False
+            self._notify_state_changed("loading")
+
+    async def load_more(self, *, limit: int = 50) -> bool:
+        if self._is_loading:
+            return False
+        if not self._model.is_logged_in:
+            self._notify_error(ErrorCode.AUTH_REQUIRED)
+            return False
+
+        raw_before = self._model.notification_store.get_notifications(
+            self._model.current_instance
+        )
+        if not raw_before:
+            return await self.refresh(limit=limit)
+
+        oldest_id = raw_before[-1].id
+        before_count = len(raw_before)
+        self._is_loading = True
+        self._notify_state_changed("loading")
+        try:
+            after = await self._model.fetch_notifications(
+                limit=limit,
+                until_id=oldest_id,
+            )
+            self._failed_auto_load_until_id = None
+            if len(after) <= before_count:
+                self._has_more = False
+            return True
+        except MistError as exc:
+            self._failed_auto_load_until_id = oldest_id
             self._notify_exception(exc)
             return False
         finally:
@@ -232,5 +312,7 @@ class NotificationViewModel(BaseViewModel):
 
     def _on_session_event(self, _event: SessionChangedEvent) -> None:
         self._selected_id = None
+        self._has_more = True
+        self._failed_auto_load_until_id = None
         self._rebuild_items()
         self._notify_state_changed("session")

@@ -30,6 +30,7 @@ TUI_FRONTEND_NAME = "tui"
 DEFAULT_TUI_CONFIG = {
     "theme": "textual-dark",
     "timeline_split_ratio": DEFAULT_SPLIT_RATIO,
+    "notification_split_ratio": DEFAULT_SPLIT_RATIO,
 }
 
 
@@ -165,12 +166,24 @@ class MistTuiApp(App[None]):
         self.push_screen(screen)
 
     def open_notification_screen(self) -> None:
+        tui_cfg = self.config_vm.get_frontend_config(
+            TUI_FRONTEND_NAME,
+            DEFAULT_TUI_CONFIG,
+        )
+        saved_ratio = tui_cfg.get("notification_split_ratio", DEFAULT_SPLIT_RATIO)
+        initial_ratio = (
+            clamp_split_ratio(saved_ratio)
+            if isinstance(saved_ratio, (int, float)) and not isinstance(saved_ratio, bool)
+            else DEFAULT_SPLIT_RATIO
+        )
         screen = NotificationScreen(
             self.notification_vm,
             self.translator,
             on_react_note=self.open_note_reaction_screen,
             on_reply_note=lambda nid: self.open_create_note_screen(reply_id=nid),
             on_quote_note=lambda nid: self.open_create_note_screen(renote_id=nid),
+            initial_split_ratio=initial_ratio,
+            on_split_ratio_changed=self._save_notification_split_ratio,
         )
         self.push_screen(screen)
 
@@ -180,21 +193,28 @@ class MistTuiApp(App[None]):
             self._timeline_screen.refresh_translations()
 
     def _apply_theme(self, theme: str) -> None:
-        if theme in self.available_themes:
-            self.theme = theme
-            current_cfg = self.config_vm.get_frontend_config(
-                TUI_FRONTEND_NAME,
-                DEFAULT_TUI_CONFIG,
-            )
-            current_cfg["theme"] = theme
-            self.config_vm.save_frontend_config(TUI_FRONTEND_NAME, current_cfg)
-
-    def _save_split_ratio(self, ratio: float) -> None:
+        if theme not in self.available_themes or theme == self.theme:
+            return
+        self.theme = theme
         current_cfg = self.config_vm.get_frontend_config(
             TUI_FRONTEND_NAME,
             DEFAULT_TUI_CONFIG,
         )
-        current_cfg["timeline_split_ratio"] = round(clamp_split_ratio(ratio), 3)
+        current_cfg["theme"] = theme
+        self.config_vm.save_frontend_config(TUI_FRONTEND_NAME, current_cfg)
+
+    def _save_split_ratio(self, ratio: float) -> None:
+        self._save_tui_ratio("timeline_split_ratio", ratio)
+
+    def _save_notification_split_ratio(self, ratio: float) -> None:
+        self._save_tui_ratio("notification_split_ratio", ratio)
+
+    def _save_tui_ratio(self, key: str, ratio: float) -> None:
+        current_cfg = self.config_vm.get_frontend_config(
+            TUI_FRONTEND_NAME,
+            DEFAULT_TUI_CONFIG,
+        )
+        current_cfg[key] = round(clamp_split_ratio(ratio), 3)
         self.config_vm.save_frontend_config(
             TUI_FRONTEND_NAME,
             current_cfg,

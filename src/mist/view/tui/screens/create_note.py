@@ -15,6 +15,8 @@ from textual.widgets.option_list import Option
 
 from mist.i18n.translator import Translator
 from mist.model.domain import User, Visibility
+from mist.view.tui.bindings import translate_screen_bindings
+from mist.view.tui.css import CREATE_NOTE_SCREEN_CSS
 from mist.view.tui.screens.confirm_modal import ConfirmModal
 from mist.view.tui.screens.drafts_modal import DraftsModal
 from mist.viewmodel.base import (
@@ -35,59 +37,12 @@ class CreateNoteScreen(Screen[None]):
         Binding("ctrl+s", "submit_note", "Post"),
     ]
 
-    DEFAULT_CSS = """
-    CreateNoteScreen {
-        layout: vertical;
+    _BINDING_KEYS = {
+        "go_back": "binding.back",
+        "submit_note": "binding.post",
     }
-    #create-scroll {
-        height: 1fr;
-        padding: 1 2;
-    }
-    .field-label {
-        text-style: bold;
-        margin-top: 1;
-    }
-    #draft-badge {
-        color: $warning;
-        text-style: bold;
-        margin-top: 1;
-    }
-    #ta-note-text {
-        height: 10;
-        margin-bottom: 1;
-    }
-    .preview-box {
-        padding: 0 1;
-        margin-bottom: 1;
-        border-left: thick $accent;
-        color: $text-muted;
-    }
-    #direct-users-box {
-        border: solid $accent;
-        padding: 1;
-        margin-top: 1;
-        height: auto;
-    }
-    #direct-selected-list, #direct-search-results {
-        height: 5;
-        margin-top: 1;
-    }
-    #direct-search-row {
-        height: auto;
-        margin-top: 1;
-    }
-    #direct-search-row Input {
-        width: 1fr;
-        margin-right: 1;
-    }
-    .action-row {
-        height: auto;
-        margin-top: 1;
-    }
-    .action-row Button {
-        margin-right: 1;
-    }
-    """
+
+    DEFAULT_CSS = CREATE_NOTE_SCREEN_CSS
 
     def __init__(
         self,
@@ -210,6 +165,7 @@ class CreateNoteScreen(Screen[None]):
         yield Footer()
 
     def on_mount(self) -> None:
+        translate_screen_bindings(self, self._translator, self._BINDING_KEYS)
         self._unsub = self._vm.subscribe(self._on_vm_event)
         self._sync_from_vm()
         self.query_one("#ta-note-text", TextArea).focus()

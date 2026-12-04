@@ -15,6 +15,8 @@ from textual.widgets.option_list import Option
 
 from mist.i18n.translator import Translator
 from mist.model.domain import NoteDraft, Visibility
+from mist.view.tui.bindings import translate_screen_bindings
+from mist.view.tui.css import DRAFTS_MODAL_CSS
 from mist.viewmodel.base import (
     ErrorFeedbackEvent,
     InfoFeedbackEvent,
@@ -31,39 +33,7 @@ class DraftsModal(ModalScreen[None]):
         Binding("escape", "close_modal", "Close", show=False),
     ]
 
-    DEFAULT_CSS = """
-    DraftsModal {
-        align: center middle;
-        background: $background 60%;
-    }
-    #drafts-dialog {
-        width: 80%;
-        max-width: 96;
-        height: 75%;
-        padding: 1 2;
-        border: thick $primary;
-        background: $surface;
-    }
-    #drafts-title {
-        text-style: bold;
-        margin-bottom: 1;
-    }
-    #drafts-list {
-        height: 1fr;
-        margin-bottom: 1;
-    }
-    #drafts-empty {
-        padding: 2;
-        color: $text-muted;
-    }
-    #drafts-actions {
-        height: auto;
-        align: right middle;
-    }
-    #drafts-actions Button {
-        margin-left: 1;
-    }
-    """
+    DEFAULT_CSS = DRAFTS_MODAL_CSS
 
     def __init__(
         self,
@@ -110,6 +80,11 @@ class DraftsModal(ModalScreen[None]):
                 yield Button(self._translator.t("common.close"), id="btn-drafts-close")
 
     def on_mount(self) -> None:
+        translate_screen_bindings(
+            self,
+            self._translator,
+            {"close_modal": "binding.close"},
+        )
         self._unsub = self._vm.subscribe(self._on_vm_event)
         self._render_drafts()
         if self._auto_fetch:

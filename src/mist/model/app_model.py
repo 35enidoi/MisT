@@ -475,14 +475,24 @@ class AppModel:
         self.emoji_store.set_emojis(self._current_instance, emojis)
         return self.emoji_store.get_emojis(self._current_instance)
 
-    async def fetch_notifications(self, *, limit: int = 50) -> list[Notification]:
+    async def fetch_notifications(
+        self,
+        *,
+        limit: int = 50,
+        until_id: str | None = None,
+    ) -> list[Notification]:
         token = self._require_token()
         items = await self.api.get_notifications(
             self._current_instance,
             token=token,
             limit=limit,
+            until_id=until_id,
         )
-        self.notification_store.set_notifications(self._current_instance, items)
+        self.notification_store.set_notifications(
+            self._current_instance,
+            items,
+            append=until_id is not None,
+        )
         return self.notification_store.get_notifications(self._current_instance)
 
     def add_reaction_to_deck(self, reaction: str) -> list[str]:

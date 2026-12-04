@@ -16,6 +16,8 @@ from textual.widgets import Button, Footer, Header, Input, OptionList, Select, S
 from textual.widgets.option_list import Option
 
 from mist.i18n.translator import Translator
+from mist.view.tui.bindings import translate_screen_bindings
+from mist.view.tui.css import CONFIG_SCREEN_CSS
 from mist.view.tui.widgets.icon_widget import InstanceIconWidget
 from mist.viewmodel.base import (
     ErrorFeedbackEvent,
@@ -46,56 +48,7 @@ class ConfigScreen(Screen[None]):
         Binding("escape", "go_back", "Back"),
     ]
 
-    DEFAULT_CSS = """
-    ConfigScreen {
-        layout: vertical;
-    }
-    #config-scroll {
-        height: 1fr;
-        padding: 1 2;
-    }
-    .config-section {
-        border: solid $primary;
-        padding: 1;
-        margin-bottom: 1;
-        height: auto;
-    }
-    .section-title {
-        text-style: bold;
-        margin-bottom: 1;
-    }
-    #session-row {
-        height: auto;
-    }
-    #instance-icon {
-        width: 18;
-        height: auto;
-        margin-right: 2;
-    }
-    #session-summary {
-        width: 1fr;
-    }
-    .form-row {
-        height: auto;
-        margin-top: 1;
-    }
-    .form-row Input {
-        width: 1fr;
-        margin-right: 1;
-    }
-    .form-row Button {
-        margin-right: 1;
-    }
-    #account-list, #deck-list {
-        height: 6;
-        border: tall $panel;
-        margin-bottom: 1;
-    }
-    #miauth-url {
-        margin-top: 1;
-        color: $warning;
-    }
-    """
+    DEFAULT_CSS = CONFIG_SCREEN_CSS
 
     def __init__(
         self,
@@ -285,6 +238,7 @@ class ConfigScreen(Screen[None]):
         yield Footer()
 
     def on_mount(self) -> None:
+        translate_screen_bindings(self, self._translator, {"go_back": "binding.back"})
         self._unsub = self._vm.subscribe(self._on_vm_event)
         self._render_state()
         self._render_accounts()
@@ -325,6 +279,7 @@ class ConfigScreen(Screen[None]):
             self.notify(msg, severity="information")
 
     def _refresh_translations(self) -> None:
+        translate_screen_bindings(self, self._translator, {"go_back": "binding.back"})
         self.query_one("#btn-back", Button).label = self._translator.t("common.back")
         self.query_one("#lbl-sec-session", Static).update(
             self._translator.t("config.section_session")
@@ -516,7 +471,8 @@ class ConfigScreen(Screen[None]):
             if event.value != self._vm.lang:
                 self._vm.set_lang(event.value)
         elif event.select.id == "sel-theme" and isinstance(event.value, str):
-            self._on_theme_changed(event.value)
+            if event.value != self.app.theme:
+                self._on_theme_changed(event.value)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         btn_id = event.button.id or ""

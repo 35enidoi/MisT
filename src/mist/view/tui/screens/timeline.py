@@ -13,8 +13,14 @@ from textual.widgets import Button, Footer, Header, ListView, Static
 
 from mist.i18n.translator import Translator
 from mist.model.domain import TimelineType
+from mist.view.tui.bindings import translate_screen_bindings
+from mist.view.tui.css import TIMELINE_SCREEN_CSS
 from mist.view.tui.screens.confirm_modal import ConfirmModal
-from mist.view.tui.widgets.note_widgets import NoteDetailPanel, NoteListItem
+from mist.view.tui.widgets.note_widgets import (
+    NoteDetailPanel,
+    NoteListItem,
+    ScrollNotifyListView,
+)
 from mist.view.tui.widgets.splitter import (
     DEFAULT_SPLIT_RATIO,
     SPLIT_STEP,
@@ -28,25 +34,6 @@ from mist.viewmodel.base import (
     ViewModelEvent,
 )
 from mist.viewmodel.timeline import TimelineViewModel
-
-
-class _TimelineListView(ListView):
-    """ListView that notifies its owner when scrolled near the bottom."""
-
-    def __init__(
-        self,
-        *,
-        on_near_bottom: Callable[[], None],
-        id: str | None = None,
-    ) -> None:
-        super().__init__(id=id)
-        self._on_near_bottom = on_near_bottom
-
-    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
-        super().watch_scroll_y(old_value, new_value)
-        if new_value > old_value and self.max_scroll_y > 0:
-            if self.max_scroll_y - new_value <= 6:
-                self._on_near_bottom()
 
 
 class TimelineScreen(Screen[None]):
@@ -73,62 +60,28 @@ class TimelineScreen(Screen[None]):
         Binding("q", "quit_app", "Quit"),
     ]
 
-    DEFAULT_CSS = """
-    TimelineScreen {
-        layout: vertical;
+    _BINDING_KEYS = {
+        "refresh_tl": "binding.refresh",
+        "load_more": "binding.load_more",
+        "new_note": "binding.new_note",
+        "open_notifications": "binding.notifications",
+        "open_config": "binding.config",
+        "renote_selected": "binding.renote",
+        "react_selected": "binding.react",
+        "reply_selected": "binding.reply",
+        "quote_selected": "binding.quote",
+        "tl_htl": "binding.tl_htl",
+        "tl_ltl": "binding.tl_ltl",
+        "tl_stl": "binding.tl_stl",
+        "tl_gtl": "binding.tl_gtl",
+        "cursor_down": "binding.next",
+        "cursor_up": "binding.prev",
+        "shrink_split": "binding.shrink_split",
+        "expand_split": "binding.expand_split",
+        "quit_app": "binding.quit",
     }
-    #tl-toolbar {
-        height: auto;
-        padding: 0 1;
-        background: $surface;
-        border-bottom: solid $primary;
-    }
-    #tl-toolbar Button {
-        margin-right: 1;
-        min-width: 6;
-    }
-    #tl-status {
-        height: 1;
-        padding: 0 1;
-        background: $panel;
-        color: $text-muted;
-    }
-    #tl-body {
-        height: 1fr;
-    }
-    #note-list-pane {
-        width: 45%;
-    }
-    #note-list {
-        height: 1fr;
-    }
-    #note-list-empty {
-        padding: 2;
-        color: $text-muted;
-    }
-    #note-detail-column {
-        width: 1fr;
-        height: 1fr;
-    }
-    #note-actions-bar {
-        height: auto;
-        padding: 0 1;
-        background: $surface;
-        border-bottom: solid $panel;
-    }
-    #note-actions-bar Button {
-        margin-right: 1;
-        min-width: 7;
-    }
-    #note-detail-pane {
-        height: 1fr;
-        padding: 1 2;
-        border: tall transparent;
-    }
-    #note-detail-pane:focus {
-        border: tall $accent;
-    }
-    """
+
+    DEFAULT_CSS = TIMELINE_SCREEN_CSS
 
     def __init__(
         self,
@@ -164,10 +117,10 @@ class TimelineScreen(Screen[None]):
     def compose(self) -> ComposeResult:
         yield Header()
         with Horizontal(id="tl-toolbar"):
-            yield Button("HTL", id="btn-tl-HTL")
-            yield Button("LTL", id="btn-tl-LTL")
-            yield Button("STL", id="btn-tl-STL")
-            yield Button("GTL", id="btn-tl-GTL")
+            yield Button(self._translator.t("timeline.type.HTL"), id="btn-tl-HTL")
+            yield Button(self._translator.t("timeline.type.LTL"), id="btn-tl-LTL")
+            yield Button(self._translator.t("timeline.type.STL"), id="btn-tl-STL")
+            yield Button(self._translator.t("timeline.type.GTL"), id="btn-tl-GTL")
             yield Button(self._translator.t("timeline.refresh"), id="btn-refresh", variant="primary")
             yield Button(self._translator.t("timeline.new_note"), id="btn-new-note", variant="success")
             yield Button(self._translator.t("timeline.notifications"), id="btn-notifications")
@@ -180,7 +133,7 @@ class TimelineScreen(Screen[None]):
                     id="note-list-empty",
                     markup=False,
                 )
-                yield _TimelineListView(
+                yield ScrollNotifyListView(
                     on_near_bottom=self._on_list_scrolled_near_bottom,
                     id="note-list",
                 )
@@ -203,6 +156,7 @@ class TimelineScreen(Screen[None]):
         return self._split_ratio
 
     def on_mount(self) -> None:
+        translate_screen_bindings(self, self._translator, self._BINDING_KEYS)
         self._unsub = self._vm.subscribe(self._on_vm_event)
         self._apply_split_ratio(self._split_ratio)
         self._render_chrome()
@@ -221,6 +175,7 @@ class TimelineScreen(Screen[None]):
         self._schedule_list_sync(force=True)
 
     def refresh_translations(self) -> None:
+        translate_screen_bindings(self, self._translator, self._BINDING_KEYS)
         self.query_one("#btn-refresh", Button).label = self._translator.t("timeline.refresh")
         self.query_one("#btn-new-note", Button).label = self._translator.t("timeline.new_note")
         self.query_one("#btn-notifications", Button).label = self._translator.t(
@@ -276,9 +231,10 @@ class TimelineScreen(Screen[None]):
         loading_str = (
             " | " + self._translator.t("common.loading") if self._vm.is_loading else ""
         )
+        tl_label = self._translator.t(f"timeline.type.{self._vm.current_timeline.value}")
         status_text = self._translator.t(
             "timeline.status_bar",
-            tl=self._vm.current_timeline.value,
+            tl=tl_label,
             instance=self._vm.current_instance,
             account=account_str,
             count=len(self._vm.notes),
@@ -293,7 +249,8 @@ class TimelineScreen(Screen[None]):
             btn.variant = "success" if tl == self._vm.current_timeline else "default"
             btn.disabled = not can_select
             lock_prefix = "" if can_select else "🔒"
-            btn.label = f"{lock_prefix}{tl.value}"
+            btn_label = self._translator.t(f"timeline.type.{tl.value}")
+            btn.label = f"{lock_prefix}{btn_label}"
 
         self.query_one("#btn-new-note", Button).disabled = not logged_in
         self.query_one("#btn-notifications", Button).disabled = not logged_in

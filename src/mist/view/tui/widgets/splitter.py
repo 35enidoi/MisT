@@ -6,8 +6,9 @@ from collections.abc import Callable
 
 from rich.text import Text
 from textual import events
-from textual.binding import Binding
 from textual.widget import Widget
+
+from mist.view.tui.css import PANE_SPLITTER_CSS
 
 MIN_SPLIT_RATIO = 0.20
 MAX_SPLIT_RATIO = 0.80
@@ -23,23 +24,7 @@ class PaneSplitter(Widget):
     """Vertical divider that resizes adjacent panes by mouse drag."""
 
     can_focus = False
-
-    DEFAULT_CSS = """
-    PaneSplitter {
-        width: 1;
-        height: 1fr;
-        color: $primary;
-        background: $surface;
-    }
-    PaneSplitter:hover {
-        color: $accent;
-        background: $panel;
-    }
-    PaneSplitter.-dragging {
-        color: $accent;
-        background: $primary 30%;
-    }
-    """
+    DEFAULT_CSS = PANE_SPLITTER_CSS
 
     def __init__(
         self,

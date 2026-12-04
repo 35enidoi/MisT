@@ -11,6 +11,8 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
+from mist.view.tui.css import CONFIRM_MODAL_CSS
+
 ButtonVariant = Literal["default", "primary", "success", "warning", "error"]
 ConfirmOption = tuple[str, str, ButtonVariant]
 
@@ -22,35 +24,7 @@ class ConfirmModal(ModalScreen[str]):
         Binding("escape", "cancel", "Cancel", show=False),
     ]
 
-    DEFAULT_CSS = """
-    ConfirmModal {
-        align: center middle;
-        background: $background 60%;
-    }
-    #confirm-dialog {
-        width: auto;
-        min-width: 44;
-        max-width: 76;
-        height: auto;
-        padding: 1 2;
-        border: thick $primary;
-        background: $surface;
-    }
-    #confirm-title {
-        text-style: bold;
-        margin-bottom: 1;
-    }
-    #confirm-message {
-        margin-bottom: 1;
-    }
-    #confirm-buttons {
-        height: auto;
-        align: right middle;
-    }
-    #confirm-buttons Button {
-        margin-left: 1;
-    }
-    """
+    DEFAULT_CSS = CONFIRM_MODAL_CSS
 
     def __init__(
         self,

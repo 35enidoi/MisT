@@ -429,14 +429,18 @@ class MisskeyApiClient:
         *,
         token: str,
         limit: int = 50,
+        until_id: str | None = None,
     ) -> list[Notification]:
         host = normalize_instance(instance)
         if not token:
             raise AuthRequiredError("Fetching notifications requires authentication")
+        payload: dict[str, Any] = {"limit": limit}
+        if until_id is not None:
+            payload["untilId"] = until_id
         data = await self._post(
             host,
             "i/notifications",
-            {"limit": limit},
+            payload,
             token=token,
         )
         if not isinstance(data, list):

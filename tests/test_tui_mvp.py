@@ -118,7 +118,7 @@ async def test_tui_mvp_timeline_navigation_and_config_flow(tmp_path: Path) -> No
         await pilot.pause()
         assert [n.note_id for n in app.timeline_vm.notes] == ["h1"]
         status_text = str(app.screen.query_one("#tl-status", Static).render())
-        assert "[HTL]" in status_text
+        assert "[Home]" in status_text
 
     # After app shutdown, all ViewModel -> Model subscriptions are cleaned up
     assert model.note_store.events.listener_count == 0
