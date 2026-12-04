@@ -241,7 +241,7 @@ src/mist/
 ### Phase 3: 新機軸の導入（基本版完成後の拡張）
 > **ゴール**: すでに用意した抽象境界（`Store` / `Observer` / `view/` 分離）を活かし、既存層への変更を最小限に抑えて機能拡張する。
 
-- [ ] **Step 3-1: WebSocket ストリーミング導入（`brominecore`）**
+- [x] **Step 3-1: WebSocket ストリーミング導入（`brominecore`）**
   - `model/streaming.py`（`StreamingService`）を追加し、既存の `asyncio` ループ上で `brominecore` を実行。
   - タイムラインチャンネル（HTL/LTL/STL/GTL）の動的購読切替、`MAIN` チャンネル（リアルタイム通知）、`ws_subnote`（リアクション等のリアルタイム更新）を受信し、`Store` 更新 ➔ 既存の Observer 口から上位へ通知。
 - [ ] **Step 3-2: ストレージの SQLite 化**

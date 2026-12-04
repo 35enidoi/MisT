@@ -107,7 +107,7 @@ class TimelineScreen(Screen[None]):
         self._on_split_ratio_changed = on_split_ratio_changed
         self._auto_load = auto_load
         self._unsub: Callable[[], None] | None = None
-        self._rendered_note_signature: tuple[tuple[str, int, str | None], ...] = ()
+        self._rendered_note_signature: tuple[object, ...] = ()
         self._syncing_list = False
         self._list_sync_running = False
         self._list_sync_dirty = False
@@ -231,6 +231,8 @@ class TimelineScreen(Screen[None]):
         loading_str = (
             " | " + self._translator.t("common.loading") if self._vm.is_loading else ""
         )
+        stream_badge = self._translator.t(f"timeline.stream.{self._vm.stream_status.value}")
+        stream_str = f" | {stream_badge}" if stream_badge else ""
         tl_label = self._translator.t(f"timeline.type.{self._vm.current_timeline.value}")
         status_text = self._translator.t(
             "timeline.status_bar",
@@ -238,6 +240,7 @@ class TimelineScreen(Screen[None]):
             instance=self._vm.current_instance,
             account=account_str,
             count=len(self._vm.notes),
+            stream=stream_str,
             loading=loading_str,
         )
         self.query_one("#tl-status", Static).update(status_text)
@@ -286,8 +289,18 @@ class TimelineScreen(Screen[None]):
         if not self.is_attached:
             return
         notes = self._vm.notes
-        signature = tuple(
-            (n.note_id, sum(c for _, c in n.reactions), n.my_reaction) for n in notes
+        signature: tuple[object, ...] = tuple(
+            (
+                n.note_id,
+                n.reactions,
+                n.my_reaction,
+                n.renote_count,
+                n.replies_count,
+                (n.renote.note_id, n.renote.reactions, n.renote.my_reaction)
+                if n.renote is not None
+                else None,
+            )
+            for n in notes
         )
         empty_widget = self.query_one("#note-list-empty", Static)
         list_view = self.query_one("#note-list", ListView)

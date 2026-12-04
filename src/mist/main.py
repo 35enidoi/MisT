@@ -17,7 +17,7 @@ def main() -> None:
     log_path = configure_logging()
     logger.info("Starting MisT v%s (log_path=%s)", __version__, log_path)
     try:
-        app = MistTuiApp(model=AppModel())
+        app = MistTuiApp(model=AppModel(enable_streaming=True))
         app.run()
     except Exception:
         logger.exception("Fatal unhandled exception in MisT")

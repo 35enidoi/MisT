@@ -55,4 +55,13 @@ def configure_logging(
         logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     )
     logger.addHandler(handler)
+
+    # Route brominecore ("Bromine") logs to the same file handler so TUI output stays clean.
+    bromine_logger = logging.getLogger("Bromine")
+    bromine_logger.setLevel(level)
+    bromine_logger.propagate = False
+    for existing in list(bromine_logger.handlers):
+        bromine_logger.removeHandler(existing)
+    bromine_logger.addHandler(handler)
+
     return log_path

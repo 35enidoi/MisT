@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import Sequence
@@ -34,6 +35,7 @@ from mist.model.store import (
     NoteStore,
     NotificationStore,
 )
+from mist.model.streaming import StreamingService
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +81,8 @@ class AppModel:
         note_store: NoteStore | None = None,
         emoji_store: EmojiStore | None = None,
         notification_store: NotificationStore | None = None,
+        streaming: StreamingService | None = None,
+        enable_streaming: bool = False,
     ) -> None:
         self.config = config if config is not None else ConfigRepository()
         self.api = api if api is not None else MisskeyApiClient()
@@ -93,6 +97,17 @@ class AppModel:
             if notification_store is not None
             else InMemoryNotificationStore(note_store=self.note_store)
         )
+        self.streaming: StreamingService = (
+            streaming
+            if streaming is not None
+            else StreamingService(
+                note_store=self.note_store,
+                notification_store=self.notification_store,
+            )
+        )
+        self._streaming_enabled: bool = enable_streaming
+        self._streaming_timeline: TimelineType | None = None
+        self._streaming_restart_task: asyncio.Task[None] | None = None
         self.session_events = EventDispatcher[SessionChangedEvent]()
 
         default_account = self.config.get_default_account()
@@ -141,6 +156,78 @@ class AppModel:
     def is_logged_in(self) -> bool:
         return self.current_account is not None
 
+    @property
+    def streaming_enabled(self) -> bool:
+        return self._streaming_enabled
+
+    def _effective_streaming_timeline(
+        self,
+        timeline: TimelineType | None = None,
+    ) -> TimelineType:
+        tl = timeline if timeline is not None else self._streaming_timeline
+        if tl is None:
+            tl = TimelineType.HOME if self.is_logged_in else TimelineType.LOCAL
+        if tl.requires_auth and not self.is_logged_in:
+            tl = TimelineType.LOCAL
+        return tl
+
+    async def start_streaming(self, timeline: TimelineType | None = None) -> None:
+        """Start or restart WebSocket streaming for the active instance/session."""
+        tl = self._effective_streaming_timeline(timeline)
+        self._streaming_timeline = tl
+        await self.streaming.start(
+            self._current_instance,
+            self.current_token,
+            timeline=tl,
+            current_user_id=self._current_user.id if self._current_user is not None else None,
+        )
+
+    async def stop_streaming(self) -> None:
+        """Stop any active WebSocket streaming session and pending restart tasks."""
+        restart_task = self._streaming_restart_task
+        self._streaming_restart_task = None
+        if restart_task is not None and not restart_task.done():
+            restart_task.cancel()
+            try:
+                await restart_task
+            except asyncio.CancelledError:
+                pass
+        await self.streaming.stop()
+
+    def set_streaming_timeline(self, timeline: TimelineType) -> None:
+        """Remember active timeline and switch WS channel if streaming is running."""
+        self._streaming_timeline = timeline
+        if self.streaming.is_active:
+            self.streaming.subscribe_timeline(timeline)
+
+    def sync_captured_notes(self, note_ids: Sequence[str]) -> None:
+        """Synchronize `subNote` captures when streaming is active."""
+        if self.streaming.is_active:
+            self.streaming.sync_captured_notes(note_ids)
+
+    def _schedule_streaming_restart(self, timeline: TimelineType | None = None) -> None:
+        if not self._streaming_enabled:
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if self._streaming_restart_task is not None and not self._streaming_restart_task.done():
+            self._streaming_restart_task.cancel()
+
+        async def _restart() -> None:
+            try:
+                await self.start_streaming(timeline)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("Failed to restart streaming session", exc_info=True)
+
+        self._streaming_restart_task = asyncio.create_task(
+            _restart(),
+            name="mist-stream-restart",
+        )
+
     async def initialize(self) -> None:
         """Best-effort startup verification for default account and instance metadata."""
         account = self.current_account
@@ -162,6 +249,9 @@ class AppModel:
         except MistError as exc:
             logger.warning("Startup meta fetch failed: %s", exc)
 
+        if self._streaming_enabled:
+            await self.start_streaming()
+
     async def connect_instance(self, instance: str) -> InstanceMeta:
         """Connect to an instance in unauthenticated browse mode (LTL/GTL)."""
         host = normalize_instance(instance)
@@ -178,6 +268,8 @@ class AppModel:
                 account_id=None,
             )
         )
+        if self._streaming_enabled:
+            await self.start_streaming(TimelineType.LOCAL)
         return meta
 
     async def fetch_instance_meta(self) -> InstanceMeta:
@@ -245,6 +337,8 @@ class AppModel:
                 account_id=self._current_account_id,
             )
         )
+        if self._streaming_enabled:
+            await self.start_streaming(TimelineType.HOME)
         return account
 
     def logout(self) -> None:
@@ -259,6 +353,7 @@ class AppModel:
                 account_id=None,
             )
         )
+        self._schedule_streaming_restart(TimelineType.LOCAL)
 
     async def register_account_with_token(
         self,
@@ -278,6 +373,7 @@ class AppModel:
         if activate:
             await self.select_account(account.account_id, verify=False)
             self._current_user = user
+            self.streaming.set_current_user_id(user.id)
         return account
 
     def start_miauth(self, instance: str | None = None) -> MiAuthSession:
@@ -300,6 +396,7 @@ class AppModel:
         if activate:
             await self.select_account(account.account_id, verify=False)
             self._current_user = user
+            self.streaming.set_current_user_id(user.id)
         return account
 
     def remove_account(self, account_id: str) -> None:
@@ -451,12 +548,17 @@ class AppModel:
     async def react_to_note(self, note_id: str, reaction: str) -> Note | None:
         token = self._require_token()
         formatted = format_reaction_value(reaction)
-        await self.api.create_reaction(
-            self._current_instance,
-            note_id,
-            formatted,
-            token=token,
-        )
+        self.streaming.mark_optimistic_reaction(note_id, formatted)
+        try:
+            await self.api.create_reaction(
+                self._current_instance,
+                note_id,
+                formatted,
+                token=token,
+            )
+        except Exception:
+            self.streaming.unmark_optimistic_reaction(note_id, formatted)
+            raise
         existing = self.note_store.get_note(self._current_instance, note_id)
         if existing is not None:
             updated_reactions = dict(existing.reactions)
@@ -522,4 +624,5 @@ class AppModel:
         return token
 
     async def aclose(self) -> None:
+        await self.stop_streaming()
         await self.api.aclose()

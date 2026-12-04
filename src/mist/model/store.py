@@ -23,6 +23,14 @@ class NotesUpsertedEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class NotesDeletedEvent:
+    """Emitted when one or more note records are removed (e.g. via streaming)."""
+
+    instance: str
+    note_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class TimelineUpdatedEvent:
     """Emitted when a timeline's ordered note ID list changes."""
 
@@ -49,6 +57,7 @@ class NotificationsUpdatedEvent:
 
 StoreEvent = (
     NotesUpsertedEvent
+    | NotesDeletedEvent
     | TimelineUpdatedEvent
     | EmojisUpdatedEvent
     | NotificationsUpdatedEvent
@@ -104,6 +113,19 @@ class NoteStore(Protocol):
         update_my_reaction: bool = False,
     ) -> Note | None: ...
 
+    def apply_reaction_delta(
+        self,
+        instance: str,
+        note_id: str,
+        reaction: str,
+        delta: int,
+        *,
+        my_reaction: str | None = None,
+        update_my_reaction: bool = False,
+    ) -> Note | None: ...
+
+    def delete_note(self, instance: str, note_id: str) -> bool: ...
+
 
 class EmojiStore(Protocol):
     """Protocol for per-instance custom emoji storage and lookup."""
@@ -134,6 +156,12 @@ class NotificationStore(Protocol):
         notifications: Sequence[Notification],
         *,
         append: bool = False,
+    ) -> None: ...
+
+    def prepend_notification(
+        self,
+        instance: str,
+        notification: Notification,
     ) -> None: ...
 
     def get_notifications(self, instance: str) -> list[Notification]: ...
@@ -272,6 +300,51 @@ class InMemoryNoteStore:
         self.events.emit(NotesUpsertedEvent(instance=instance, note_ids=(note_id,)))
         return self._resolve_nested(updated)
 
+    def apply_reaction_delta(
+        self,
+        instance: str,
+        note_id: str,
+        reaction: str,
+        delta: int,
+        *,
+        my_reaction: str | None = None,
+        update_my_reaction: bool = False,
+    ) -> Note | None:
+        key = (instance, note_id)
+        existing = self._notes.get(key)
+        if existing is None:
+            return None
+        updated_reactions = dict(existing.reactions)
+        new_count = updated_reactions.get(reaction, 0) + delta
+        if new_count > 0:
+            updated_reactions[reaction] = new_count
+        else:
+            updated_reactions.pop(reaction, None)
+        return self.update_note_reactions(
+            instance,
+            note_id,
+            updated_reactions,
+            my_reaction=my_reaction,
+            update_my_reaction=update_my_reaction,
+        )
+
+    def delete_note(self, instance: str, note_id: str) -> bool:
+        removed = self._notes.pop((instance, note_id), None) is not None
+        affected_tls: list[tuple[TimelineType, tuple[str, ...]]] = []
+        for (inst, tl), ids in list(self._timelines.items()):
+            if inst == instance and note_id in ids:
+                filtered = [nid for nid in ids if nid != note_id]
+                self._timelines[(inst, tl)] = filtered
+                affected_tls.append((tl, tuple(filtered)))
+                removed = True
+        if removed:
+            self.events.emit(NotesDeletedEvent(instance=instance, note_ids=(note_id,)))
+            for tl, ids_tuple in affected_tls:
+                self.events.emit(
+                    TimelineUpdatedEvent(instance=instance, timeline=tl, note_ids=ids_tuple)
+                )
+        return removed
+
     def _store_note_recursive(self, note: Note) -> list[str]:
         stored_ids: list[str] = []
         if note.renote is not None:
@@ -379,6 +452,20 @@ class InMemoryNotificationStore:
             merged = copied
         self._notifications[instance] = merged
         self.events.emit(NotificationsUpdatedEvent(instance=instance, count=len(merged)))
+
+    def prepend_notification(
+        self,
+        instance: str,
+        notification: Notification,
+    ) -> None:
+        if self._note_store is not None and notification.note is not None:
+            self._note_store.upsert_note(notification.note)
+        existing = [
+            item for item in self._notifications.get(instance, ()) if item.id != notification.id
+        ]
+        existing.insert(0, notification)
+        self._notifications[instance] = existing
+        self.events.emit(NotificationsUpdatedEvent(instance=instance, count=len(existing)))
 
     def get_notifications(self, instance: str) -> list[Notification]:
         items = self._notifications.get(instance, ())

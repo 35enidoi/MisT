@@ -7,7 +7,12 @@ from dataclasses import dataclass
 from mist.model.app_model import AppModel, SessionChangedEvent
 from mist.model.domain import Notification, NotificationType
 from mist.model.errors import ErrorCode, MistError
-from mist.model.store import NotesUpsertedEvent, NotificationsUpdatedEvent, StoreEvent
+from mist.model.store import (
+    NotesDeletedEvent,
+    NotesUpsertedEvent,
+    NotificationsUpdatedEvent,
+    StoreEvent,
+)
 from mist.viewmodel.base import BaseViewModel
 from mist.viewmodel.timeline import NoteViewItem
 
@@ -303,7 +308,7 @@ class NotificationViewModel(BaseViewModel):
             if event.instance == self._model.current_instance:
                 self._rebuild_items()
                 self._notify_state_changed("notifications")
-        elif isinstance(event, NotesUpsertedEvent):
+        elif isinstance(event, (NotesUpsertedEvent, NotesDeletedEvent)):
             if event.instance == self._model.current_instance and self._items:
                 tracked = {i.note.note_id for i in self._items if i.note is not None}
                 if any(nid in tracked for nid in event.note_ids):

@@ -7,7 +7,13 @@ from dataclasses import dataclass
 from mist.model.app_model import AppModel, SessionChangedEvent
 from mist.model.domain import Note, TimelineType, Visibility
 from mist.model.errors import ErrorCode, MistError
-from mist.model.store import NotesUpsertedEvent, StoreEvent, TimelineUpdatedEvent
+from mist.model.store import (
+    NotesDeletedEvent,
+    NotesUpsertedEvent,
+    StoreEvent,
+    TimelineUpdatedEvent,
+)
+from mist.model.streaming import StreamStatus, StreamStatusEvent
 from mist.viewmodel.base import BaseViewModel
 
 
@@ -119,6 +125,10 @@ class TimelineViewModel(BaseViewModel):
         self._track_subscription(
             model.session_events.subscribe(self._on_session_event)
         )
+        self._track_subscription(
+            model.streaming.events.subscribe(self._on_stream_event)
+        )
+        self._model.set_streaming_timeline(self._current_timeline)
         self._rebuild_items()
 
     @property
@@ -150,6 +160,10 @@ class TimelineViewModel(BaseViewModel):
     @property
     def is_loading(self) -> bool:
         return self._is_loading
+
+    @property
+    def stream_status(self) -> StreamStatus:
+        return self._model.streaming.status
 
     @property
     def has_more(self) -> bool:
@@ -296,6 +310,7 @@ class TimelineViewModel(BaseViewModel):
         self._selected_note_id = None
         self._has_more = True
         self._failed_auto_load_until_id = None
+        self._model.set_streaming_timeline(timeline)
         self._rebuild_items()
         self._notify_state_changed("timeline")
 
@@ -309,6 +324,11 @@ class TimelineViewModel(BaseViewModel):
         if self._selected_note_id == note_id:
             return
         self._selected_note_id = note_id
+        if self._model.streaming.is_active:
+            target = self.target_note_id
+            captured = self._model.streaming.captured_note_ids
+            if (note_id and note_id not in captured) or (target and target not in captured):
+                self._sync_captured_notes()
         self._notify_state_changed("selection")
 
     def select_next(self) -> None:
@@ -370,6 +390,22 @@ class TimelineViewModel(BaseViewModel):
             i.note_id == self._selected_note_id for i in self._items
         ):
             self._selected_note_id = self._items[0].note_id
+        self._sync_captured_notes()
+
+    def _sync_captured_notes(self) -> None:
+        ordered_ids: list[str] = []
+        target = self.target_note_id
+        if target:
+            ordered_ids.append(target)
+        if self._selected_note_id:
+            ordered_ids.append(self._selected_note_id)
+        for item in self._items:
+            ordered_ids.append(item.note_id)
+            if item.renote is not None:
+                ordered_ids.append(item.renote.note_id)
+            if item.reply is not None:
+                ordered_ids.append(item.reply.note_id)
+        self._model.sync_captured_notes(ordered_ids)
 
     def _on_store_event(self, event: StoreEvent) -> None:
         if isinstance(event, TimelineUpdatedEvent):
@@ -379,7 +415,7 @@ class TimelineViewModel(BaseViewModel):
             ):
                 self._rebuild_items()
                 self._notify_state_changed("timeline")
-        elif isinstance(event, NotesUpsertedEvent):
+        elif isinstance(event, (NotesUpsertedEvent, NotesDeletedEvent)):
             if event.instance == self._model.current_instance and self._items:
                 current_ids = {i.note_id for i in self._items}
                 nested_ids = {
@@ -401,5 +437,11 @@ class TimelineViewModel(BaseViewModel):
             self._selected_note_id = None
             self._has_more = True
             self._failed_auto_load_until_id = None
+            self._model.set_streaming_timeline(self._current_timeline)
             self._rebuild_items()
             self._notify_state_changed("session")
+
+    def _on_stream_event(self, event: StreamStatusEvent) -> None:
+        if event.status in (StreamStatus.CONNECTING, StreamStatus.CONNECTED):
+            self._sync_captured_notes()
+        self._notify_state_changed("stream")
