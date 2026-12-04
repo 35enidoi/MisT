@@ -11,7 +11,7 @@ import httpx
 import pytest
 from brcore import Bromine
 from brcore.enum import MisskeyChannelNames
-from textual.widgets import ListView, Static
+from textual.widgets import Button, ListView, Static
 
 from mist.model.api import MisskeyApiClient
 from mist.model.app_model import AppModel
@@ -21,6 +21,8 @@ from mist.model.errors import MistError
 from mist.model.store import InMemoryNoteStore, InMemoryNotificationStore
 from mist.model.streaming import StreamStatus, StreamingService
 from mist.view.tui.app import MistTuiApp
+from mist.view.tui.screens.notification import NotificationScreen
+from mist.view.tui.screens.timeline import TimelineScreen
 from mist.viewmodel.notification import NotificationViewModel
 from mist.viewmodel.timeline import TimelineViewModel
 
@@ -538,3 +540,261 @@ def test_real_bromine_accepts_streaming_service_callbacks() -> None:
     real_brm.ws_subnote("n_test", svc._handle_note_updated)
     real_brm.ws_unsubnote("n_test")
     real_brm.ws_disconnect(cid)
+
+
+async def test_streaming_updates_patch_dom_incrementally_without_clearing_list(
+    tmp_path: Path,
+) -> None:
+    """Reactions, prepends, bursts, and deletes must preserve existing ListItem widgets."""
+    cfg = ConfigRepository(tmp_path)
+    acc = cfg.add_account(instance="misskey.io", token="tok_inc", name="Me", username="me")
+    cfg.set_default_account(acc.account_id)
+
+    created: list[FakeBromine] = []
+
+    def factory(instance: str, token: str | None) -> FakeBromine:
+        brm = FakeBromine(instance, token)
+        created.append(brm)
+        return brm
+
+    api = _mock_api(
+        notes_by_tl={
+            "HTL": [
+                _make_note("n1", "first note", reactions={"👍": 1}),
+                _make_note("n2", "second note", reactions={}),
+            ]
+        }
+    )
+    model = AppModel(config=cfg, api=api, enable_streaming=True)
+    model.streaming = StreamingService(
+        note_store=model.note_store,
+        notification_store=model.notification_store,
+        bromine_factory=factory,
+    )
+    app = MistTuiApp(model=model, auto_load_timeline=True)
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        await pilot.pause()
+        brm = created[-1]
+        await asyncio.wait_for(brm.connected_event.wait(), timeout=2.0)
+        await pilot.pause()
+
+        note_list = app.screen.query_one("#note-list", ListView)
+        assert len(note_list.children) == 2
+        orig_n1_widget = note_list.children[0]
+        orig_n2_widget = note_list.children[1]
+
+        # 1) Realtime reaction updates existing widget IN-PLACE (same object identity)
+        await brm.emit_note_updated("n2", "reacted", {"reaction": "🎉", "userId": "u_other"})
+        await pilot.pause(0.12)
+        assert note_list.children[0] is orig_n1_widget
+        assert note_list.children[1] is orig_n2_widget
+        assert "★:1" in str(orig_n2_widget.query_one(Static).render())
+
+        # 2) Realtime head prepend inserts at index 0 without recreating n1/n2
+        await brm.emit_channel(
+            MisskeyChannelNames.HOME_TIMELINE,
+            {"type": "note", "body": _make_note("n_live", "brand new")},
+        )
+        await pilot.pause(0.12)
+        assert len(note_list.children) == 3
+        assert note_list.children[1] is orig_n1_widget
+        assert note_list.children[2] is orig_n2_widget
+
+        # 3) Burst of rapid streaming notes is coalesced without destroying existing rows
+        for idx in range(5):
+            await brm.emit_channel(
+                MisskeyChannelNames.HOME_TIMELINE,
+                {"type": "note", "body": _make_note(f"burst_{idx}", f"burst {idx}")},
+            )
+        await pilot.pause(0.15)
+        assert len(note_list.children) == 8
+        assert note_list.children[-2] is orig_n1_widget
+        assert note_list.children[-1] is orig_n2_widget
+
+        # 4) Realtime delete removes only deleted widget; surviving widgets keep identity
+        await brm.emit_note_updated("n_live", "deleted", {})
+        await pilot.pause(0.15)
+        assert len(note_list.children) == 7
+        assert note_list.children[-2] is orig_n1_widget
+        assert note_list.children[-1] is orig_n2_widget
+
+
+async def test_follow_latest_toggle_on_timeline_and_notifications(tmp_path: Path) -> None:
+    """Follow-latest toggle pins selection to top item and auto-disables on user selection."""
+    cfg = ConfigRepository(tmp_path)
+    acc = cfg.add_account(instance="misskey.io", token="tok_fl", name="Me", username="me")
+    cfg.set_default_account(acc.account_id)
+
+    created: list[FakeBromine] = []
+
+    def factory(instance: str, token: str | None) -> FakeBromine:
+        brm = FakeBromine(instance, token)
+        created.append(brm)
+        return brm
+
+    base_note = _make_note("n1", "initial note 1")
+    api = _mock_api(
+        notes_by_tl={"HTL": [base_note, _make_note("n2", "initial note 2")]},
+        notifications=[
+            {
+                "id": "ntf1",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "type": "follow",
+                "user": {"id": "u2", "username": "bob", "name": "Bob"},
+            },
+            {
+                "id": "ntf2",
+                "createdAt": "2025-12-31T23:59:00Z",
+                "type": "reaction",
+                "reaction": "👍",
+                "user": {"id": "u3", "username": "carol", "name": "Carol"},
+                "note": base_note,
+            },
+        ],
+    )
+    model = AppModel(config=cfg, api=api, enable_streaming=True)
+    model.streaming = StreamingService(
+        note_store=model.note_store,
+        notification_store=model.notification_store,
+        bromine_factory=factory,
+    )
+    app = MistTuiApp(model=model, auto_load_timeline=True)
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(app.screen, TimelineScreen)
+        brm = created[-1]
+        await asyncio.wait_for(brm.connected_event.wait(), timeout=2.0)
+        await pilot.pause()
+
+        # Select second note first, then toggle follow-latest ON via button
+        app.timeline_vm.select_note("n2")
+        await pilot.pause()
+        assert app.timeline_vm.selected_note_id == "n2"
+        assert app.timeline_vm.follow_latest is False
+
+        follow_btn = app.screen.query_one("#btn-tl-follow-latest", Button)
+        assert follow_btn.variant == "default"
+        await pilot.click("#btn-tl-follow-latest")
+        await pilot.pause()
+
+        assert app.timeline_vm.follow_latest is True
+        assert follow_btn.variant == "success"
+        assert app.timeline_vm.selected_note_id == "n1"
+        assert "initial note 1" in str(app.screen.query_one("#note-detail-body", Static).render())
+
+        # Incoming WS notes automatically become selected & displayed while follow_latest stays ON
+        await brm.emit_channel(
+            MisskeyChannelNames.HOME_TIMELINE,
+            {"type": "note", "body": _make_note("n_top_1", "live top note 1")},
+        )
+        await pilot.pause(0.12)
+        assert app.timeline_vm.follow_latest is True
+        assert app.timeline_vm.selected_note_id == "n_top_1"
+        assert "live top note 1" in str(app.screen.query_one("#note-detail-body", Static).render())
+
+        await brm.emit_channel(
+            MisskeyChannelNames.HOME_TIMELINE,
+            {"type": "note", "body": _make_note("n_top_2", "live top note 2")},
+        )
+        await pilot.pause(0.12)
+        assert app.timeline_vm.follow_latest is True
+        assert app.timeline_vm.selected_note_id == "n_top_2"
+        assert "live top note 2" in str(app.screen.query_one("#note-detail-body", Static).render())
+
+        # Moving cursor inside ListView automatically disables follow_latest
+        note_list = app.screen.query_one("#note-list", ListView)
+        note_list.focus()
+        await pilot.press("down")
+        await pilot.pause()
+        assert app.timeline_vm.selected_note_id == "n_top_1"
+        assert app.timeline_vm.follow_latest is False
+        assert follow_btn.variant == "default"
+
+        # Next incoming WS note preserves pinned selection on n_top_1
+        await brm.emit_channel(
+            MisskeyChannelNames.HOME_TIMELINE,
+            {"type": "note", "body": _make_note("n_top_3", "live top note 3")},
+        )
+        await pilot.pause(0.12)
+        assert app.timeline_vm.selected_note_id == "n_top_1"
+
+        # Pressing 't' turns follow_latest back ON and jumps to n_top_3; Enter on item 0 turns it OFF
+        await pilot.press("t")
+        await pilot.pause()
+        assert app.timeline_vm.follow_latest is True
+        assert app.timeline_vm.selected_note_id == "n_top_3"
+
+        note_list.focus()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.timeline_vm.follow_latest is False
+
+        # --- Now verify the exact same toggle behavior & incremental DOM on NotificationScreen ---
+        await pilot.press("f")
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(app.screen, NotificationScreen)
+
+        ntf_list = app.screen.query_one("#ntf-list", ListView)
+        assert len(ntf_list.children) == 2
+        orig_ntf1_widget = ntf_list.children[0]
+
+        app.notification_vm.select_notification("ntf2")
+        await pilot.pause()
+        assert app.notification_vm.selected_notification_id == "ntf2"
+
+        ntf_follow_btn = app.screen.query_one("#btn-ntf-follow-latest", Button)
+        assert ntf_follow_btn.variant == "default"
+        await pilot.click("#btn-ntf-follow-latest")
+        await pilot.pause()
+        assert app.notification_vm.follow_latest is True
+        assert ntf_follow_btn.variant == "success"
+        assert app.notification_vm.selected_notification_id == "ntf1"
+
+        # Live MAIN notification prepends incrementally AND auto-selects top item
+        await brm.emit_channel(
+            MisskeyChannelNames.MAIN,
+            {
+                "type": "notification",
+                "body": {
+                    "id": "ntf_live",
+                    "createdAt": "2026-01-01T00:10:00Z",
+                    "type": "follow",
+                    "user": {"id": "u4", "username": "dave", "name": "Dave"},
+                },
+            },
+        )
+        await pilot.pause(0.12)
+        assert app.notification_vm.follow_latest is True
+        assert app.notification_vm.selected_notification_id == "ntf_live"
+        assert len(ntf_list.children) == 3
+        assert ntf_list.children[1] is orig_ntf1_widget
+        assert "Dave" in str(app.screen.query_one("#ntf-header-summary", Static).render())
+
+        # Selecting an item in notification list turns follow_latest OFF
+        ntf_list.focus()
+        await pilot.press("down")
+        await pilot.pause()
+        assert app.notification_vm.selected_notification_id == "ntf1"
+        assert app.notification_vm.follow_latest is False
+        assert ntf_follow_btn.variant == "default"
+
+        await brm.emit_channel(
+            MisskeyChannelNames.MAIN,
+            {
+                "type": "notification",
+                "body": {
+                    "id": "ntf_live_2",
+                    "createdAt": "2026-01-01T00:11:00Z",
+                    "type": "follow",
+                    "user": {"id": "u5", "username": "erin", "name": "Erin"},
+                },
+            },
+        )
+        await pilot.pause(0.12)
+        assert app.notification_vm.selected_notification_id == "ntf1"
+

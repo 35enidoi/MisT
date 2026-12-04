@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import asyncio
+import time
+from collections.abc import Callable, Hashable
 
 from rich.text import Text
 from textual.app import ComposeResult
@@ -15,7 +17,12 @@ from mist.i18n.translator import Translator
 from mist.model.domain import NotificationType
 from mist.view.tui.bindings import translate_screen_bindings
 from mist.view.tui.css import NOTIFICATION_LIST_ITEM_CSS, NOTIFICATION_SCREEN_CSS
-from mist.view.tui.widgets.note_widgets import NoteDetailPanel, ScrollNotifyListView
+from mist.view.tui.widgets.note_widgets import (
+    NoteDetailPanel,
+    ScrollNotifyListView,
+    apply_list_selection,
+    sync_list_view_incremental,
+)
 from mist.view.tui.widgets.splitter import (
     DEFAULT_SPLIT_RATIO,
     SPLIT_STEP,
@@ -43,9 +50,17 @@ class _NotificationListItem(ListItem):
         self.notification_id = item.id
         self._item = item
         self._translator = translator
+        self._label: Static | None = None
 
     def compose(self) -> ComposeResult:
-        yield Static(self._render_summary(), markup=False)
+        self._label = Static(self._render_summary(), markup=False)
+        yield self._label
+
+    def update_item(self, item: NotificationViewItem) -> None:
+        self._item = item
+        self.notification_id = item.id
+        if self._label is not None and self._label.is_mounted:
+            self._label.update(self._render_summary())
 
     def _render_summary(self) -> Text:
         item = self._item
@@ -89,6 +104,7 @@ class NotificationScreen(Screen[None]):
         Binding("k", "cursor_up", "Prev", show=False),
         Binding("[", "shrink_split", "Narrow Left", show=False),
         Binding("]", "expand_split", "Widen Left", show=False),
+        Binding("t", "toggle_follow_latest", "Follow Top", show=False),
     ]
 
     _BINDING_KEYS = {
@@ -98,9 +114,11 @@ class NotificationScreen(Screen[None]):
         "cursor_up": "binding.prev",
         "shrink_split": "binding.shrink_split",
         "expand_split": "binding.expand_split",
+        "toggle_follow_latest": "binding.follow_latest",
     }
 
     DEFAULT_CSS = NOTIFICATION_SCREEN_CSS
+    _STREAM_SYNC_COOLDOWN_SECONDS = 0.08
 
     def __init__(
         self,
@@ -124,12 +142,17 @@ class NotificationScreen(Screen[None]):
         self._on_split_ratio_changed = on_split_ratio_changed
         self._auto_load = auto_load
         self._unsub: Callable[[], None] | None = None
-        self._rendered_signature: tuple[tuple[str, int], ...] = ()
+        self._rendered_signature: tuple[tuple[str, Hashable], ...] = ()
         self._syncing_list = False
         self._list_sync_running = False
         self._list_sync_dirty = False
         self._list_sync_force = False
+        self._list_sync_immediate = False
+        self._last_stream_sync_at = 0.0
         self._initial_focus_done = False
+        self._last_follow_btn_state: tuple[bool, str] | None = None
+        self._last_rendered_selected: NotificationViewItem | None = None
+        self._has_rendered_detail = False
 
     @property
     def split_ratio(self) -> float:
@@ -153,6 +176,12 @@ class NotificationScreen(Screen[None]):
                 )
         with Horizontal(id="ntf-body"):
             with Vertical(id="ntf-list-pane"):
+                with Horizontal(id="ntf-list-header"):
+                    yield Button(
+                        self._translator.t("list.follow_latest_off"),
+                        id="btn-ntf-follow-latest",
+                        compact=True,
+                    )
                 yield Static(
                     self._translator.t("notification.empty"),
                     id="ntf-empty",
@@ -194,6 +223,7 @@ class NotificationScreen(Screen[None]):
         self._unsub = self._vm.subscribe(self._on_vm_event)
         self._apply_split_ratio(self._split_ratio)
         self._render_filter_buttons()
+        self._render_follow_latest_button()
         self._schedule_list_rebuild(force=True)
         if self._auto_load and self._vm.is_logged_in and not self._vm.notifications:
             self.run_worker(self._vm.refresh, exclusive=True, group="ntf_fetch")
@@ -205,10 +235,19 @@ class NotificationScreen(Screen[None]):
 
     def _on_vm_event(self, event: ViewModelEvent) -> None:
         if isinstance(event, StateChangedEvent):
-            self._render_filter_buttons()
             if event.scope == "selection":
                 self._sync_selection_only()
-            elif event.scope in ("notifications", "filter", "session"):
+            elif event.scope == "follow_latest":
+                self._render_follow_latest_button()
+                self._sync_selection_only(ensure_visible=self._vm.follow_latest)
+            elif event.scope in ("notifications_stream", "items"):
+                self._schedule_list_rebuild(stream_burst=True)
+            elif event.scope == "filter":
+                self._render_filter_buttons()
+                self._schedule_list_rebuild()
+            elif event.scope in ("notifications", "session"):
+                self._render_filter_buttons()
+                self._render_follow_latest_button()
                 self._schedule_list_rebuild()
         elif isinstance(event, ErrorFeedbackEvent):
             msg = self._translator.translate_error(event.code, event.params, event.detail)
@@ -221,11 +260,26 @@ class NotificationScreen(Screen[None]):
         enabled = self._vm.enabled_types
         for ntype in FILTERABLE_NOTIFICATION_TYPES:
             btn = self.query_one(f"#btn-filter-{ntype.value}", Button)
-            btn.variant = "success" if ntype in enabled else "default"
+            want_variant = "success" if ntype in enabled else "default"
+            if btn.variant != want_variant:
+                btn.variant = want_variant
 
-    def _schedule_list_rebuild(self, *, force: bool = False) -> None:
+    def _render_follow_latest_button(self) -> None:
+        follow_state = (self._vm.follow_latest, self._translator.lang)
+        if follow_state == self._last_follow_btn_state:
+            return
+        self._last_follow_btn_state = follow_state
+        btn = self.query_one("#btn-ntf-follow-latest", Button)
+        btn.variant = "success" if self._vm.follow_latest else "default"
+        btn.label = self._translator.t(
+            "list.follow_latest_on" if self._vm.follow_latest else "list.follow_latest_off"
+        )
+
+    def _schedule_list_rebuild(self, *, force: bool = False, stream_burst: bool = False) -> None:
         self._list_sync_dirty = True
         self._list_sync_force = self._list_sync_force or force
+        if not stream_burst:
+            self._list_sync_immediate = True
         if not self._list_sync_running:
             self._list_sync_running = True
             self.run_worker(self._drain_list_rebuild, exclusive=False, group="ntf_list")
@@ -233,10 +287,24 @@ class NotificationScreen(Screen[None]):
     async def _drain_list_rebuild(self) -> None:
         try:
             while self._list_sync_dirty and self.is_attached:
+                immediate = self._list_sync_immediate or self._list_sync_force
+                if not immediate:
+                    elapsed = time.monotonic() - self._last_stream_sync_at
+                    remaining = self._STREAM_SYNC_COOLDOWN_SECONDS - elapsed
+                    if remaining > 0:
+                        await asyncio.sleep(remaining)
+                        if not self.is_attached:
+                            break
                 force = self._list_sync_force
+                was_stream = not (self._list_sync_immediate or force)
                 self._list_sync_dirty = False
                 self._list_sync_force = False
+                self._list_sync_immediate = False
                 await self._rebuild_list(force=force)
+                if was_stream:
+                    self._last_stream_sync_at = time.monotonic()
+                else:
+                    self._last_stream_sync_at = 0.0
         finally:
             self._list_sync_running = False
 
@@ -244,8 +312,17 @@ class NotificationScreen(Screen[None]):
         if not self.is_attached:
             return
         items = self._vm.notifications
-        signature = tuple(
-            (item.id, sum(c for _, c in item.note.reactions) if item.note else 0)
+        signatures: tuple[tuple[str, Hashable], ...] = tuple(
+            (
+                item.id,
+                (
+                    item.type,
+                    item.reaction,
+                    (item.note.note_id, item.note.reactions, item.note.my_reaction, item.note.text)
+                    if item.note is not None
+                    else None,
+                ),
+            )
             for item in items
         )
         empty = self.query_one("#ntf-empty", Static)
@@ -255,53 +332,48 @@ class NotificationScreen(Screen[None]):
         empty.display = len(items) == 0
         list_view.display = len(items) > 0
 
-        if force or signature != self._rendered_signature:
-            prev_len = len(self._rendered_signature)
-            is_tail_append = (
-                not force
-                and prev_len > 0
-                and len(signature) > prev_len
-                and signature[:prev_len] == self._rendered_signature
-                and len(list_view.children) == prev_len
+        self._syncing_list = True
+        try:
+            self._rendered_signature = await sync_list_view_incremental(
+                list_view,
+                items,
+                signatures,
+                self._rendered_signature,
+                make_widget=lambda item: _NotificationListItem(item, self._translator),
+                selected_index=self._vm.selected_index,
+                force_refresh_text=force,
             )
-            self._syncing_list = True
-            try:
-                if is_tail_append:
-                    await list_view.extend(
-                        [_NotificationListItem(item, self._translator) for item in items[prev_len:]]
-                    )
-                else:
-                    await list_view.clear()
-                    if not self.is_attached or not list_view.is_attached:
-                        return
-                    if items:
-                        await list_view.extend(
-                            [_NotificationListItem(item, self._translator) for item in items]
-                        )
-                self._rendered_signature = signature
-            finally:
-                self._syncing_list = False
+        finally:
+            self._syncing_list = False
 
         if not self.is_attached or not list_view.is_attached:
             return
-        self._sync_selection_only()
+        self._render_follow_latest_button()
+        self._render_selected_detail()
         if items and not self._initial_focus_done:
             self._initial_focus_done = True
             list_view.focus()
 
-    def _sync_selection_only(self) -> None:
+    def _sync_selection_only(self, *, ensure_visible: bool = False) -> None:
         list_view = self.query_one("#ntf-list", ListView)
-        idx = self._vm.selected_index
-        if idx is not None and len(list_view.children) > idx and list_view.index != idx:
-            self._syncing_list = True
-            try:
-                list_view.index = idx
-            finally:
-                self._syncing_list = False
+        self._syncing_list = True
+        try:
+            apply_list_selection(
+                list_view,
+                self._vm.selected_index,
+                ensure_visible=ensure_visible,
+            )
+        finally:
+            self._syncing_list = False
         self._render_selected_detail()
 
     def _render_selected_detail(self) -> None:
         selected = self._vm.selected_notification
+        if self._has_rendered_detail and selected == self._last_rendered_selected:
+            return
+        self._has_rendered_detail = True
+        self._last_rendered_selected = selected
+
         header = self.query_one("#ntf-header-summary", Static)
         detail = self.query_one("#ntf-note-detail", NoteDetailPanel)
         actions = self.query_one("#ntf-note-actions", Horizontal)
@@ -366,6 +438,8 @@ class NotificationScreen(Screen[None]):
         elif btn_id.startswith("btn-filter-"):
             raw = btn_id.removeprefix("btn-filter-")
             self._vm.toggle_filter(NotificationType.parse(raw))
+        elif btn_id == "btn-ntf-follow-latest":
+            self.action_toggle_follow_latest()
         elif btn_id == "btn-ntf-rn":
             self.run_worker(self._vm.renote_selected, exclusive=True, group="ntf_act")
         elif btn_id == "btn-ntf-react" and self._vm.target_note_id:
@@ -392,6 +466,9 @@ class NotificationScreen(Screen[None]):
     def action_expand_split(self) -> None:
         self._apply_split_ratio(self._split_ratio + SPLIT_STEP)
         self._persist_split_ratio()
+
+    def action_toggle_follow_latest(self) -> None:
+        self._vm.toggle_follow_latest()
 
     def action_go_back(self) -> None:
         self.app.pop_screen()

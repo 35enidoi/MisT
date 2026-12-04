@@ -114,6 +114,7 @@ class TimelineViewModel(BaseViewModel):
             TimelineType.HOME if model.is_logged_in else TimelineType.LOCAL
         )
         self._selected_note_id: str | None = None
+        self._follow_latest: bool = False
         self._is_loading: bool = False
         self._has_more: bool = True
         self._failed_auto_load_until_id: str | None = None
@@ -180,6 +181,28 @@ class TimelineViewModel(BaseViewModel):
     @property
     def selected_note_id(self) -> str | None:
         return self._selected_note_id
+
+    @property
+    def follow_latest(self) -> bool:
+        return self._follow_latest
+
+    def set_follow_latest(self, enabled: bool) -> None:
+        selection_changed = False
+        if enabled and self._items and self._selected_note_id != self._items[0].note_id:
+            self._selected_note_id = self._items[0].note_id
+            selection_changed = True
+        if self._follow_latest == enabled:
+            if selection_changed:
+                self._notify_state_changed("selection")
+            return
+        self._follow_latest = enabled
+        self._notify_state_changed("follow_latest")
+        if selection_changed:
+            self._notify_state_changed("selection")
+
+    def toggle_follow_latest(self) -> bool:
+        self.set_follow_latest(not self._follow_latest)
+        return self._follow_latest
 
     @property
     def selected_note(self) -> NoteViewItem | None:
@@ -321,15 +344,23 @@ class TimelineViewModel(BaseViewModel):
     def select_note(self, note_id: str | None) -> None:
         if note_id is not None and not any(i.note_id == note_id for i in self._items):
             return
-        if self._selected_note_id == note_id:
+        disabled_follow = False
+        if note_id is not None and self._follow_latest:
+            self._follow_latest = False
+            disabled_follow = True
+        selection_changed = self._selected_note_id != note_id
+        if not selection_changed and not disabled_follow:
             return
         self._selected_note_id = note_id
-        if self._model.streaming.is_active:
+        if selection_changed and self._model.streaming.is_active:
             target = self.target_note_id
             captured = self._model.streaming.captured_note_ids
             if (note_id and note_id not in captured) or (target and target not in captured):
                 self._sync_captured_notes()
-        self._notify_state_changed("selection")
+        if disabled_follow:
+            self._notify_state_changed("follow_latest")
+        if selection_changed:
+            self._notify_state_changed("selection")
 
     def select_next(self) -> None:
         if not self._items:
@@ -378,21 +409,28 @@ class TimelineViewModel(BaseViewModel):
             self._notify_exception(exc)
             return False
 
+    def _apply_selection_invariant(self) -> None:
+        if not self._items:
+            self._selected_note_id = None
+        elif self._follow_latest:
+            self._selected_note_id = self._items[0].note_id
+        elif self._selected_note_id is None or not any(
+            i.note_id == self._selected_note_id for i in self._items
+        ):
+            self._selected_note_id = self._items[0].note_id
+
     def _rebuild_items(self) -> None:
         raw_notes = self._model.note_store.get_timeline_notes(
             self._model.current_instance,
             self._current_timeline,
         )
         self._items = [NoteViewItem.from_note(n) for n in raw_notes]
-        if not self._items:
-            self._selected_note_id = None
-        elif self._selected_note_id is None or not any(
-            i.note_id == self._selected_note_id for i in self._items
-        ):
-            self._selected_note_id = self._items[0].note_id
+        self._apply_selection_invariant()
         self._sync_captured_notes()
 
     def _sync_captured_notes(self) -> None:
+        if not self._model.streaming.is_active:
+            return
         ordered_ids: list[str] = []
         target = self.target_note_id
         if target:
@@ -405,28 +443,105 @@ class TimelineViewModel(BaseViewModel):
                 ordered_ids.append(item.renote.note_id)
             if item.reply is not None:
                 ordered_ids.append(item.reply.note_id)
+            if len(ordered_ids) >= 60:
+                break
         self._model.sync_captured_notes(ordered_ids)
 
     def _on_store_event(self, event: StoreEvent) -> None:
         if isinstance(event, TimelineUpdatedEvent):
             if (
-                event.instance == self._model.current_instance
-                and event.timeline == self._current_timeline
+                event.instance != self._model.current_instance
+                or event.timeline != self._current_timeline
             ):
-                self._rebuild_items()
-                self._notify_state_changed("timeline")
-        elif isinstance(event, (NotesUpsertedEvent, NotesDeletedEvent)):
-            if event.instance == self._model.current_instance and self._items:
-                current_ids = {i.note_id for i in self._items}
-                nested_ids = {
-                    sub.note_id
-                    for i in self._items
-                    for sub in (i.renote, i.reply)
-                    if sub is not None
-                }
-                if any(nid in current_ids or nid in nested_ids for nid in event.note_ids):
-                    self._rebuild_items()
+                return
+            current_ids = tuple(i.note_id for i in self._items)
+            if event.note_ids == current_ids:
+                return
+
+            delta = len(event.note_ids) - len(current_ids)
+            if current_ids and delta > 0 and event.note_ids[delta:] == current_ids:
+                # O(k) fast path for live streaming head prepends
+                new_items: list[NoteViewItem] = []
+                for nid in event.note_ids[:delta]:
+                    fetched = self._model.note_store.get_note(event.instance, nid)
+                    if fetched is None:
+                        new_items = []
+                        break
+                    new_items.append(NoteViewItem.from_note(fetched))
+                if len(new_items) == delta:
+                    self._items = new_items + self._items
+                    self._apply_selection_invariant()
+                    self._sync_captured_notes()
+                    scope = "timeline" if self._is_loading else "timeline_stream"
+                    self._notify_state_changed(scope)
+                    return
+
+            if current_ids and delta > 0 and event.note_ids[: len(current_ids)] == current_ids:
+                # O(k) fast path for paginated tail appends (`load_more`)
+                tail_items: list[NoteViewItem] = []
+                for nid in event.note_ids[len(current_ids) :]:
+                    fetched = self._model.note_store.get_note(event.instance, nid)
+                    if fetched is None:
+                        tail_items = []
+                        break
+                    tail_items.append(NoteViewItem.from_note(fetched))
+                if len(tail_items) == delta:
+                    self._items.extend(tail_items)
+                    self._apply_selection_invariant()
+                    self._sync_captured_notes()
                     self._notify_state_changed("timeline")
+                    return
+
+            self._rebuild_items()
+            scope = "timeline" if self._is_loading else "timeline_stream"
+            self._notify_state_changed(scope)
+        elif isinstance(event, NotesUpsertedEvent):
+            if event.instance != self._model.current_instance or not self._items:
+                return
+            changed_ids = set(event.note_ids)
+            any_changed = False
+            for idx, item in enumerate(self._items):
+                matches = (
+                    item.note_id in changed_ids
+                    or (item.renote is not None and item.renote.note_id in changed_ids)
+                    or (item.reply is not None and item.reply.note_id in changed_ids)
+                )
+                if not matches:
+                    continue
+                fresh = self._model.note_store.get_note(event.instance, item.note_id)
+                if fresh is not None:
+                    projected = NoteViewItem.from_note(fresh)
+                    if projected != item:
+                        self._items[idx] = projected
+                        any_changed = True
+            if any_changed:
+                self._notify_state_changed("items")
+        elif isinstance(event, NotesDeletedEvent):
+            if event.instance != self._model.current_instance or not self._items:
+                return
+            deleted_ids = set(event.note_ids)
+            any_changed = False
+            updated_items: list[NoteViewItem] = []
+            for item in self._items:
+                if item.note_id in deleted_ids:
+                    any_changed = True
+                    continue
+                nested_hit = (
+                    (item.renote is not None and item.renote.note_id in deleted_ids)
+                    or (item.reply is not None and item.reply.note_id in deleted_ids)
+                )
+                if nested_hit:
+                    fresh = self._model.note_store.get_note(event.instance, item.note_id)
+                    if fresh is not None:
+                        updated_items.append(NoteViewItem.from_note(fresh))
+                        any_changed = True
+                        continue
+                updated_items.append(item)
+            if any_changed:
+                self._items = updated_items
+                self._apply_selection_invariant()
+                self._sync_captured_notes()
+                self._notify_state_changed("timeline_stream")
 
     def _on_session_event(self, event: SessionChangedEvent) -> None:
         if event.reason in ("instance_changed", "account_changed", "logged_out"):

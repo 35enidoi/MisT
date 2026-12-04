@@ -59,6 +59,15 @@ TimelineScreen {
 #note-list-pane {
     width: 45%;
 }
+#note-list-header {
+    height: auto;
+    padding: 0 1;
+    background: $surface;
+    border-bottom: solid $panel;
+}
+#btn-tl-follow-latest {
+    width: 1fr;
+}
 #note-list {
     height: 1fr;
 }
@@ -261,6 +270,15 @@ NotificationScreen {
 }
 #ntf-list-pane {
     width: 45%;
+}
+#ntf-list-header {
+    height: auto;
+    padding: 0 1;
+    background: $surface;
+    border-bottom: solid $panel;
+}
+#btn-ntf-follow-latest {
+    width: 1fr;
 }
 #ntf-list {
     height: 1fr;

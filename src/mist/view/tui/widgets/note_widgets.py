@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Hashable, Sequence
+from typing import TypeVar
 
 from rich.text import Text
 from textual.app import ComposeResult
@@ -13,6 +14,172 @@ from mist.i18n.translator import Translator
 from mist.model.domain import Visibility
 from mist.view.tui.css import NOTE_LIST_ITEM_CSS
 from mist.viewmodel.timeline import NoteViewItem
+
+_TItem = TypeVar("_TItem")
+
+
+def apply_list_selection(
+    list_view: ListView,
+    selected_index: int | None,
+    *,
+    ensure_visible: bool = False,
+) -> None:
+    """Sync ListView highlight & index without emitting user Highlighted events."""
+    children = list(list_view.children)
+    if selected_index is None or not (0 <= selected_index < len(children)):
+        return
+    with list_view.prevent(ListView.Highlighted):
+        for i, child in enumerate(children):
+            if isinstance(child, ListItem):
+                want = i == selected_index
+                if child.highlighted != want:
+                    child.highlighted = want
+        if list_view.index != selected_index:
+            list_view.index = selected_index
+        elif ensure_visible:
+            target_widget = children[selected_index]
+            if target_widget.region:
+                list_view.scroll_to_widget(target_widget, animate=False)
+            else:
+                list_view.call_after_refresh(
+                    list_view.scroll_to_widget,
+                    target_widget,
+                    animate=False,
+                )
+
+
+async def sync_list_view_incremental(
+    list_view: ListView,
+    items: Sequence[_TItem],
+    new_signatures: tuple[tuple[str, Hashable], ...],
+    prev_signatures: tuple[tuple[str, Hashable], ...],
+    *,
+    make_widget: Callable[[_TItem], ListItem],
+    selected_index: int | None,
+    force_refresh_text: bool = False,
+) -> tuple[tuple[str, Hashable], ...]:
+    """Patch a Textual ListView incrementally to eliminate full-list clear flicker.
+
+    Handles in-place updates, head prepends, tail appends, subsequence deletions,
+    and sliding-window refreshes without clearing unchanged DOM nodes.
+    """
+    if not list_view.is_attached:
+        return prev_signatures
+
+    children = list(list_view.children)
+    old_ids = [sig[0] for sig in prev_signatures]
+    new_ids = [sig[0] for sig in new_signatures]
+    dom_aligned = len(children) == len(old_ids)
+
+    # Case 1: Empty target list
+    if not items:
+        if children:
+            with list_view.app.batch_update(), list_view.prevent(ListView.Highlighted):
+                await list_view.clear()
+        return ()
+
+    # Case 2: Identical IDs in identical order -> pure in-place Static update (zero mount/unmount)
+    if dom_aligned and new_ids == old_ids:
+        if force_refresh_text or new_signatures != prev_signatures:
+            with list_view.app.batch_update():
+                for i, child in enumerate(children):
+                    if force_refresh_text or new_signatures[i] != prev_signatures[i]:
+                        child.update_item(items[i])  # type: ignore[attr-defined]
+        apply_list_selection(list_view, selected_index, ensure_visible=False)
+        return new_signatures
+
+    # Case 3: Head prepend (e.g. live streaming arrivals at index 0)
+    if (
+        dom_aligned
+        and len(old_ids) > 0
+        and len(new_ids) > len(old_ids)
+        and new_ids[len(new_ids) - len(old_ids) :] == old_ids
+    ):
+        k = len(new_ids) - len(old_ids)
+        new_widgets = [make_widget(item) for item in items[:k]]
+        with list_view.app.batch_update(), list_view.prevent(ListView.Highlighted):
+            for j, child in enumerate(children):
+                if force_refresh_text or new_signatures[k + j] != prev_signatures[j]:
+                    child.update_item(items[k + j])  # type: ignore[attr-defined]
+            await list_view.insert(0, new_widgets)
+            if not list_view.is_attached:
+                return prev_signatures
+            apply_list_selection(list_view, selected_index, ensure_visible=(selected_index == 0))
+        return new_signatures
+
+    # Case 4: Tail append (e.g. infinite scroll / load_more)
+    if (
+        dom_aligned
+        and len(old_ids) > 0
+        and len(new_ids) > len(old_ids)
+        and new_ids[: len(old_ids)] == old_ids
+    ):
+        old_len = len(old_ids)
+        tail_widgets = [make_widget(item) for item in items[old_len:]]
+        with list_view.app.batch_update(), list_view.prevent(ListView.Highlighted):
+            for i, child in enumerate(children):
+                if force_refresh_text or new_signatures[i] != prev_signatures[i]:
+                    child.update_item(items[i])  # type: ignore[attr-defined]
+            await list_view.extend(tail_widgets)
+            if not list_view.is_attached:
+                return prev_signatures
+            apply_list_selection(list_view, selected_index, ensure_visible=False)
+        return new_signatures
+
+    # Case 5: Ordered subsequence deletion (e.g. streaming note deletion or filter narrowing)
+    if dom_aligned and 0 < len(new_ids) < len(old_ids):
+        removed_indices: list[int] = []
+        kept_pairs: list[tuple[int, int]] = []
+        j = 0
+        for i, oid in enumerate(old_ids):
+            if j < len(new_ids) and oid == new_ids[j]:
+                kept_pairs.append((i, j))
+                j += 1
+            else:
+                removed_indices.append(i)
+        if j == len(new_ids):
+            with list_view.app.batch_update(), list_view.prevent(ListView.Highlighted):
+                for old_i, new_j in kept_pairs:
+                    if force_refresh_text or new_signatures[new_j] != prev_signatures[old_i]:
+                        children[old_i].update_item(items[new_j])  # type: ignore[attr-defined]
+                await list_view.remove_items(removed_indices)
+                if not list_view.is_attached:
+                    return prev_signatures
+                apply_list_selection(list_view, selected_index, ensure_visible=False)
+            return new_signatures
+
+    # Case 6: Sliding window (head prepend + tail trim, common on manual refresh)
+    if dom_aligned and old_ids and old_ids[0] in new_ids:
+        head_add = new_ids.index(old_ids[0])
+        overlap_len = len(new_ids) - head_add
+        if 0 < head_add < len(new_ids) and overlap_len <= len(old_ids) and new_ids[head_add:] == old_ids[:overlap_len]:
+            tail_drop_indices = list(range(overlap_len, len(old_ids)))
+            new_widgets = [make_widget(item) for item in items[:head_add]]
+            with list_view.app.batch_update(), list_view.prevent(ListView.Highlighted):
+                for idx in range(overlap_len):
+                    if force_refresh_text or new_signatures[head_add + idx] != prev_signatures[idx]:
+                        children[idx].update_item(items[head_add + idx])  # type: ignore[attr-defined]
+                if tail_drop_indices:
+                    await list_view.remove_items(tail_drop_indices)
+                    if not list_view.is_attached:
+                        return prev_signatures
+                await list_view.insert(0, new_widgets)
+                if not list_view.is_attached:
+                    return prev_signatures
+                apply_list_selection(list_view, selected_index, ensure_visible=(selected_index == 0))
+            return new_signatures
+
+    # Case 7: Full replacement fallback (initial load, timeline/account switch, disjoint reorder)
+    with list_view.app.batch_update(), list_view.prevent(ListView.Highlighted):
+        if children:
+            await list_view.clear()
+            if not list_view.is_attached:
+                return prev_signatures
+        await list_view.extend([make_widget(item) for item in items])
+        if not list_view.is_attached:
+            return prev_signatures
+        apply_list_selection(list_view, selected_index, ensure_visible=True)
+    return new_signatures
 
 
 class ScrollNotifyListView(ListView):
@@ -63,9 +230,17 @@ class NoteListItem(ListItem):
         self.note_id = item.note_id
         self._item = item
         self._translator = translator
+        self._label: Static | None = None
 
     def compose(self) -> ComposeResult:
-        yield Static(self._build_preview_text(), markup=False)
+        self._label = Static(self._build_preview_text(), markup=False)
+        yield self._label
+
+    def update_item(self, item: NoteViewItem) -> None:
+        self._item = item
+        self.note_id = item.note_id
+        if self._label is not None and self._label.is_mounted:
+            self._label.update(self._build_preview_text())
 
     def _build_preview_text(self) -> Text:
         item = self._item
@@ -137,7 +312,9 @@ class NoteDetailPanel(VerticalScroll):
             markup=False,
         )
 
-    def show_note(self, item: NoteViewItem | None) -> None:
+    def show_note(self, item: NoteViewItem | None, *, force: bool = False) -> None:
+        if not force and item == self._current_item:
+            return
         self._current_item = item
         body_widget = self.query_one("#note-detail-body", Static)
         if item is None:
@@ -146,7 +323,7 @@ class NoteDetailPanel(VerticalScroll):
         body_widget.update(self._format_note_tree(item))
 
     def refresh_translations(self) -> None:
-        self.show_note(self._current_item)
+        self.show_note(self._current_item, force=True)
 
     def _format_note_tree(self, item: NoteViewItem, *, header_prefix: str = "") -> Text:
         out = Text()

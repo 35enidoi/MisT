@@ -78,11 +78,16 @@ async def test_arrow_key_navigation_on_timeline_config_and_create_note(tmp_path:
         assert app.focused is note_list
         assert note_list.index == 1
 
-        # Up back to index 0, then Up again moves focus to toolbar button above
+        # Up back to index 0, then Up moves to follow-latest button above list, then Up to toolbar
         await pilot.press("up")
         await pilot.pause()
         assert app.focused is note_list
         assert note_list.index == 0
+
+        await pilot.press("up")
+        await pilot.pause()
+        assert isinstance(app.focused, Button)
+        assert app.focused.id == "btn-tl-follow-latest"
 
         await pilot.press("up")
         await pilot.pause()
@@ -101,7 +106,12 @@ async def test_arrow_key_navigation_on_timeline_config_and_create_note(tmp_path:
         await pilot.pause()
         assert app.focused is first_toolbar_btn
 
-        # Down from toolbar returns to note list
+        # Down from toolbar returns via follow-latest button to note list
+        await pilot.press("down")
+        await pilot.pause()
+        assert isinstance(app.focused, Button)
+        assert app.focused.id == "btn-tl-follow-latest"
+
         await pilot.press("down")
         await pilot.pause()
         assert app.focused is note_list

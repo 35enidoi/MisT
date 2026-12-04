@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import asyncio
+import time
+from collections.abc import Callable, Hashable
 from functools import partial
 
 from textual.app import ComposeResult
@@ -20,6 +22,8 @@ from mist.view.tui.widgets.note_widgets import (
     NoteDetailPanel,
     NoteListItem,
     ScrollNotifyListView,
+    apply_list_selection,
+    sync_list_view_incremental,
 )
 from mist.view.tui.widgets.splitter import (
     DEFAULT_SPLIT_RATIO,
@@ -57,6 +61,7 @@ class TimelineScreen(Screen[None]):
         Binding("k", "cursor_up", "Prev", show=False),
         Binding("[", "shrink_split", "Narrow TL", show=False),
         Binding("]", "expand_split", "Widen TL", show=False),
+        Binding("t", "toggle_follow_latest", "Follow Top", show=False),
         Binding("q", "quit_app", "Quit"),
     ]
 
@@ -78,10 +83,12 @@ class TimelineScreen(Screen[None]):
         "cursor_up": "binding.prev",
         "shrink_split": "binding.shrink_split",
         "expand_split": "binding.expand_split",
+        "toggle_follow_latest": "binding.follow_latest",
         "quit_app": "binding.quit",
     }
 
     DEFAULT_CSS = TIMELINE_SCREEN_CSS
+    _STREAM_SYNC_COOLDOWN_SECONDS = 0.08
 
     def __init__(
         self,
@@ -107,12 +114,19 @@ class TimelineScreen(Screen[None]):
         self._on_split_ratio_changed = on_split_ratio_changed
         self._auto_load = auto_load
         self._unsub: Callable[[], None] | None = None
-        self._rendered_note_signature: tuple[object, ...] = ()
+        self._rendered_note_signature: tuple[tuple[str, Hashable], ...] = ()
         self._syncing_list = False
         self._list_sync_running = False
         self._list_sync_dirty = False
         self._list_sync_force = False
+        self._list_sync_immediate = False
+        self._last_stream_sync_at = 0.0
         self._initial_focus_done = False
+        self._last_status_text: str | None = None
+        self._last_toolbar_state: tuple[bool, TimelineType, str] | None = None
+        self._last_follow_btn_state: tuple[bool, str] | None = None
+        self._last_can_act: bool | None = None
+        self._last_rendered_lang: str = translator.lang
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -128,6 +142,12 @@ class TimelineScreen(Screen[None]):
         yield Static("", id="tl-status", markup=False)
         with Horizontal(id="tl-body"):
             with Vertical(id="note-list-pane"):
+                with Horizontal(id="note-list-header"):
+                    yield Button(
+                        self._translator.t("list.follow_latest_off"),
+                        id="btn-tl-follow-latest",
+                        compact=True,
+                    )
                 yield Static(
                     self._translator.t("timeline.empty"),
                     id="note-list-empty",
@@ -170,11 +190,14 @@ class TimelineScreen(Screen[None]):
             self._unsub = None
 
     def on_screen_resume(self) -> None:
-        self.refresh_translations()
+        lang_changed = self._translator.lang != self._last_rendered_lang
+        if lang_changed:
+            self.refresh_translations()
         self._render_chrome()
-        self._schedule_list_sync(force=True)
+        self._schedule_list_sync(force=lang_changed)
 
     def refresh_translations(self) -> None:
+        self._last_rendered_lang = self._translator.lang
         translate_screen_bindings(self, self._translator, self._BINDING_KEYS)
         self.query_one("#btn-refresh", Button).label = self._translator.t("timeline.refresh")
         self.query_one("#btn-new-note", Button).label = self._translator.t("timeline.new_note")
@@ -188,15 +211,25 @@ class TimelineScreen(Screen[None]):
         self.query_one("#btn-act-quote", Button).label = self._translator.t("timeline.action_quote")
         self.query_one("#note-list-empty", Static).update(self._translator.t("timeline.empty"))
         self.query_one("#note-detail-pane", NoteDetailPanel).refresh_translations()
+        self._last_status_text = None
+        self._last_toolbar_state = None
+        self._last_follow_btn_state = None
         self._render_chrome()
 
     def _on_vm_event(self, event: ViewModelEvent) -> None:
         if isinstance(event, StateChangedEvent):
-            self._render_chrome()
             if event.scope == "selection":
                 self._sync_selection_only()
+            elif event.scope == "follow_latest":
+                self._render_follow_latest_button()
+                self._sync_selection_only(ensure_visible=self._vm.follow_latest)
+            elif event.scope in ("timeline_stream", "items"):
+                self._schedule_list_sync(stream_burst=True)
             elif event.scope in ("timeline", "session", "state"):
+                self._render_chrome()
                 self._schedule_list_sync()
+            elif event.scope in ("loading", "stream"):
+                self._render_status_bar()
         elif isinstance(event, ErrorFeedbackEvent):
             msg = self._translator.translate_error(event.code, event.params, event.detail)
             self.notify(msg, severity="error")
@@ -222,7 +255,7 @@ class TimelineScreen(Screen[None]):
             return False
         return True
 
-    def _render_chrome(self) -> None:
+    def _render_status_bar(self) -> None:
         account_str = (
             self._vm.current_account_label
             if self._vm.current_account_label
@@ -243,34 +276,59 @@ class TimelineScreen(Screen[None]):
             stream=stream_str,
             loading=loading_str,
         )
-        self.query_one("#tl-status", Static).update(status_text)
+        if status_text != self._last_status_text:
+            self._last_status_text = status_text
+            self.query_one("#tl-status", Static).update(status_text)
+
+    def _render_follow_latest_button(self) -> None:
+        follow_state = (self._vm.follow_latest, self._translator.lang)
+        if follow_state == self._last_follow_btn_state:
+            return
+        self._last_follow_btn_state = follow_state
+        btn = self.query_one("#btn-tl-follow-latest", Button)
+        btn.variant = "success" if self._vm.follow_latest else "default"
+        btn.label = self._translator.t(
+            "list.follow_latest_on" if self._vm.follow_latest else "list.follow_latest_off"
+        )
+
+    def _render_chrome(self) -> None:
+        self._render_status_bar()
+        self._render_follow_latest_button()
 
         logged_in = self._vm.is_logged_in
-        for tl in self._vm.available_timelines:
-            btn = self.query_one(f"#btn-tl-{tl.value}", Button)
-            can_select = self._vm.can_select_timeline(tl)
-            btn.variant = "success" if tl == self._vm.current_timeline else "default"
-            btn.disabled = not can_select
-            lock_prefix = "" if can_select else "🔒"
-            btn_label = self._translator.t(f"timeline.type.{tl.value}")
-            btn.label = f"{lock_prefix}{btn_label}"
+        toolbar_state = (logged_in, self._vm.current_timeline, self._translator.lang)
+        if toolbar_state != self._last_toolbar_state:
+            self._last_toolbar_state = toolbar_state
+            for tl in self._vm.available_timelines:
+                btn = self.query_one(f"#btn-tl-{tl.value}", Button)
+                can_select = self._vm.can_select_timeline(tl)
+                btn.variant = "success" if tl == self._vm.current_timeline else "default"
+                btn.disabled = not can_select
+                lock_prefix = "" if can_select else "🔒"
+                btn_label = self._translator.t(f"timeline.type.{tl.value}")
+                btn.label = f"{lock_prefix}{btn_label}"
 
-        self.query_one("#btn-new-note", Button).disabled = not logged_in
-        self.query_one("#btn-notifications", Button).disabled = not logged_in
+            self.query_one("#btn-new-note", Button).disabled = not logged_in
+            self.query_one("#btn-notifications", Button).disabled = not logged_in
+            self.refresh_bindings()
+
         self._update_note_action_buttons()
-        self.refresh_bindings()
-
         self.query_one("#note-detail-pane", NoteDetailPanel).show_note(self._vm.selected_note)
 
     def _update_note_action_buttons(self) -> None:
         can_act = self._vm.is_logged_in and self._vm.target_note_id is not None
+        if can_act == self._last_can_act:
+            return
+        self._last_can_act = can_act
         for act_id in ("#btn-act-rn", "#btn-act-react", "#btn-act-reply", "#btn-act-quote"):
             self.query_one(act_id, Button).disabled = not can_act
 
-    def _schedule_list_sync(self, *, force: bool = False) -> None:
-        """Coalesce list DOM updates without cancelling in-flight clear/extend operations."""
+    def _schedule_list_sync(self, *, force: bool = False, stream_burst: bool = False) -> None:
+        """Coalesce list DOM updates without cancelling in-flight mutations."""
         self._list_sync_dirty = True
         self._list_sync_force = self._list_sync_force or force
+        if not stream_burst:
+            self._list_sync_immediate = True
         if not self._list_sync_running:
             self._list_sync_running = True
             self.run_worker(self._drain_list_sync, exclusive=False, group="list_sync")
@@ -278,10 +336,24 @@ class TimelineScreen(Screen[None]):
     async def _drain_list_sync(self) -> None:
         try:
             while self._list_sync_dirty and self.is_attached:
+                immediate = self._list_sync_immediate or self._list_sync_force
+                if not immediate:
+                    elapsed = time.monotonic() - self._last_stream_sync_at
+                    remaining = self._STREAM_SYNC_COOLDOWN_SECONDS - elapsed
+                    if remaining > 0:
+                        await asyncio.sleep(remaining)
+                        if not self.is_attached:
+                            break
                 force = self._list_sync_force
+                was_stream = not (self._list_sync_immediate or force)
                 self._list_sync_dirty = False
                 self._list_sync_force = False
+                self._list_sync_immediate = False
                 await self._sync_note_list(force=force)
+                if was_stream:
+                    self._last_stream_sync_at = time.monotonic()
+                else:
+                    self._last_stream_sync_at = 0.0
         finally:
             self._list_sync_running = False
 
@@ -289,16 +361,24 @@ class TimelineScreen(Screen[None]):
         if not self.is_attached:
             return
         notes = self._vm.notes
-        signature: tuple[object, ...] = tuple(
+        signatures: tuple[tuple[str, Hashable], ...] = tuple(
             (
                 n.note_id,
-                n.reactions,
-                n.my_reaction,
-                n.renote_count,
-                n.replies_count,
-                (n.renote.note_id, n.renote.reactions, n.renote.my_reaction)
-                if n.renote is not None
-                else None,
+                (
+                    n.reactions,
+                    n.my_reaction,
+                    n.renote_count,
+                    n.replies_count,
+                    (
+                        n.renote.note_id,
+                        n.renote.reactions,
+                        n.renote.my_reaction,
+                        n.renote.renote_count,
+                        n.renote.replies_count,
+                    )
+                    if n.renote is not None
+                    else None,
+                ),
             )
             for n in notes
         )
@@ -310,50 +390,41 @@ class TimelineScreen(Screen[None]):
         empty_widget.display = len(notes) == 0
         list_view.display = len(notes) > 0
 
-        if force or signature != self._rendered_note_signature:
-            prev_len = len(self._rendered_note_signature)
-            is_tail_append = (
-                not force
-                and prev_len > 0
-                and len(signature) > prev_len
-                and signature[:prev_len] == self._rendered_note_signature
-                and len(list_view.children) == prev_len
+        self._syncing_list = True
+        try:
+            self._rendered_note_signature = await sync_list_view_incremental(
+                list_view,
+                notes,
+                signatures,
+                self._rendered_note_signature,
+                make_widget=lambda item: NoteListItem(item, self._translator),
+                selected_index=self._vm.selected_index,
+                force_refresh_text=force,
             )
-            self._syncing_list = True
-            try:
-                if is_tail_append:
-                    # Seamlessly append newly fetched older notes without resetting scroll/focus.
-                    await list_view.extend(
-                        [NoteListItem(item, self._translator) for item in notes[prev_len:]]
-                    )
-                else:
-                    await list_view.clear()
-                    if not self.is_attached or not list_view.is_attached:
-                        return
-                    if notes:
-                        await list_view.extend(
-                            [NoteListItem(item, self._translator) for item in notes]
-                        )
-                self._rendered_note_signature = signature
-            finally:
-                self._syncing_list = False
+        finally:
+            self._syncing_list = False
 
         if not self.is_attached or not list_view.is_attached:
             return
-        self._sync_selection_only()
+        self._render_status_bar()
+        self._render_follow_latest_button()
+        self._update_note_action_buttons()
+        self.query_one("#note-detail-pane", NoteDetailPanel).show_note(self._vm.selected_note)
         if notes and not self._initial_focus_done:
             self._initial_focus_done = True
             list_view.focus()
 
-    def _sync_selection_only(self) -> None:
+    def _sync_selection_only(self, *, ensure_visible: bool = False) -> None:
         list_view = self.query_one("#note-list", ListView)
-        idx = self._vm.selected_index
-        if idx is not None and len(list_view.children) > idx and list_view.index != idx:
-            self._syncing_list = True
-            try:
-                list_view.index = idx
-            finally:
-                self._syncing_list = False
+        self._syncing_list = True
+        try:
+            apply_list_selection(
+                list_view,
+                self._vm.selected_index,
+                ensure_visible=ensure_visible,
+            )
+        finally:
+            self._syncing_list = False
         self._update_note_action_buttons()
         self.query_one("#note-detail-pane", NoteDetailPanel).show_note(self._vm.selected_note)
 
@@ -392,6 +463,8 @@ class TimelineScreen(Screen[None]):
             self.action_open_notifications()
         elif btn_id == "btn-config":
             self.action_open_config()
+        elif btn_id == "btn-tl-follow-latest":
+            self.action_toggle_follow_latest()
         elif btn_id == "btn-act-rn":
             self.action_renote_selected()
         elif btn_id == "btn-act-react":
@@ -489,6 +562,9 @@ class TimelineScreen(Screen[None]):
     def action_expand_split(self) -> None:
         self._apply_split_ratio(self._split_ratio + SPLIT_STEP)
         self._persist_split_ratio()
+
+    def action_toggle_follow_latest(self) -> None:
+        self._vm.toggle_follow_latest()
 
     def action_quit_app(self) -> None:
         modal = ConfirmModal(

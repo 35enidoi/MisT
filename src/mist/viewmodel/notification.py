@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from mist.model.app_model import AppModel, SessionChangedEvent
 from mist.model.domain import Notification, NotificationType
@@ -79,6 +79,7 @@ class NotificationViewModel(BaseViewModel):
         self._enabled_types: set[NotificationType] = set(NotificationType)
         self._items: list[NotificationViewItem] = []
         self._selected_id: str | None = None
+        self._follow_latest: bool = False
         self._is_loading: bool = False
         self._has_more: bool = True
         self._failed_auto_load_until_id: str | None = None
@@ -121,6 +122,28 @@ class NotificationViewModel(BaseViewModel):
     @property
     def selected_notification_id(self) -> str | None:
         return self._selected_id
+
+    @property
+    def follow_latest(self) -> bool:
+        return self._follow_latest
+
+    def set_follow_latest(self, enabled: bool) -> None:
+        selection_changed = False
+        if enabled and self._items and self._selected_id != self._items[0].id:
+            self._selected_id = self._items[0].id
+            selection_changed = True
+        if self._follow_latest == enabled:
+            if selection_changed:
+                self._notify_state_changed("selection")
+            return
+        self._follow_latest = enabled
+        self._notify_state_changed("follow_latest")
+        if selection_changed:
+            self._notify_state_changed("selection")
+
+    def toggle_follow_latest(self) -> bool:
+        self.set_follow_latest(not self._follow_latest)
+        return self._follow_latest
 
     @property
     def selected_notification(self) -> NotificationViewItem | None:
@@ -241,10 +264,18 @@ class NotificationViewModel(BaseViewModel):
     def select_notification(self, notif_id: str | None) -> None:
         if notif_id is not None and not any(i.id == notif_id for i in self._items):
             return
-        if self._selected_id == notif_id:
+        disabled_follow = False
+        if notif_id is not None and self._follow_latest:
+            self._follow_latest = False
+            disabled_follow = True
+        selection_changed = self._selected_id != notif_id
+        if not selection_changed and not disabled_follow:
             return
         self._selected_id = notif_id
-        self._notify_state_changed("selection")
+        if disabled_follow:
+            self._notify_state_changed("follow_latest")
+        if selection_changed:
+            self._notify_state_changed("selection")
 
     def select_next(self) -> None:
         if not self._items:
@@ -298,6 +329,8 @@ class NotificationViewModel(BaseViewModel):
         self._items = [NotificationViewItem.from_notification(n) for n in filtered]
         if not self._items:
             self._selected_id = None
+        elif self._follow_latest:
+            self._selected_id = self._items[0].id
         elif self._selected_id is None or not any(
             i.id == self._selected_id for i in self._items
         ):
@@ -307,13 +340,37 @@ class NotificationViewModel(BaseViewModel):
         if isinstance(event, NotificationsUpdatedEvent):
             if event.instance == self._model.current_instance:
                 self._rebuild_items()
-                self._notify_state_changed("notifications")
-        elif isinstance(event, (NotesUpsertedEvent, NotesDeletedEvent)):
+                scope = "notifications" if self._is_loading else "notifications_stream"
+                self._notify_state_changed(scope)
+        elif isinstance(event, NotesUpsertedEvent):
+            if event.instance != self._model.current_instance or not self._items:
+                return
+            changed_ids = set(event.note_ids)
+            any_changed = False
+            for idx, item in enumerate(self._items):
+                if item.note is None:
+                    continue
+                matches = (
+                    item.note.note_id in changed_ids
+                    or (item.note.renote is not None and item.note.renote.note_id in changed_ids)
+                    or (item.note.reply is not None and item.note.reply.note_id in changed_ids)
+                )
+                if not matches:
+                    continue
+                fresh = self._model.note_store.get_note(event.instance, item.note.note_id)
+                if fresh is not None:
+                    projected_note = NoteViewItem.from_note(fresh)
+                    if projected_note != item.note:
+                        self._items[idx] = replace(item, note=projected_note)
+                        any_changed = True
+            if any_changed:
+                self._notify_state_changed("items")
+        elif isinstance(event, NotesDeletedEvent):
             if event.instance == self._model.current_instance and self._items:
                 tracked = {i.note.note_id for i in self._items if i.note is not None}
                 if any(nid in tracked for nid in event.note_ids):
                     self._rebuild_items()
-                    self._notify_state_changed("notifications")
+                    self._notify_state_changed("notifications_stream")
 
     def _on_session_event(self, _event: SessionChangedEvent) -> None:
         self._selected_id = None
