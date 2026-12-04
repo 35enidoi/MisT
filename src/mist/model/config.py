@@ -12,13 +12,14 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from platformdirs import user_config_dir
+from platformdirs import user_config_dir, user_data_dir
 
 from mist.model.domain import (
     CORE_CONFIG_VERSION,
     DEFAULT_LANG,
     AccountConfig,
     CoreConfig,
+    StorageMode,
     normalize_instance,
 )
 from mist.model.errors import ErrorCode, MistError
@@ -28,7 +29,10 @@ logger = logging.getLogger(__name__)
 
 APP_NAME = "mist"
 CONFIG_DIR_ENV = "MIST_CONFIG_DIR"
+DATA_DIR_ENV = "MIST_DATA_DIR"
+DB_PATH_ENV = "MIST_DB_PATH"
 CORE_CONFIG_FILENAME = "config.json"
+DEFAULT_DB_FILENAME = "mist.db"
 _FRONTEND_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 _UNSET: Any = object()
 
@@ -41,6 +45,7 @@ class ConfigChangedEvent:
         "accounts_changed",
         "default_account_changed",
         "lang_changed",
+        "storage_mode_changed",
         "frontend_config_changed",
     ]
     frontend: str | None = None
@@ -52,6 +57,22 @@ def get_config_dir() -> Path:
     if override:
         return Path(override)
     return Path(user_config_dir(APP_NAME))
+
+
+def get_data_dir() -> Path:
+    """Resolve the OS-standard data directory (overridable via MIST_DATA_DIR)."""
+    override = os.environ.get(DATA_DIR_ENV)
+    if override:
+        return Path(override)
+    return Path(user_data_dir(APP_NAME))
+
+
+def get_db_path() -> Path:
+    """Resolve the SQLite database file path (overridable via MIST_DB_PATH)."""
+    override = os.environ.get(DB_PATH_ENV)
+    if override:
+        return Path(override)
+    return get_data_dir() / DEFAULT_DB_FILENAME
 
 
 class ConfigRepository:
@@ -74,6 +95,10 @@ class ConfigRepository:
     @property
     def lang(self) -> str:
         return self._config.lang
+
+    @property
+    def storage_mode(self) -> StorageMode:
+        return self._config.storage_mode
 
     @property
     def default_account_id(self) -> str | None:
@@ -166,6 +191,25 @@ class ConfigRepository:
         self._config.lang = cleaned
         self.save_core()
         self.events.emit(ConfigChangedEvent(reason="lang_changed"))
+
+    def set_storage_mode(self, mode: StorageMode | str) -> StorageMode:
+        if isinstance(mode, StorageMode):
+            parsed = mode
+        elif isinstance(mode, str):
+            try:
+                parsed = StorageMode(mode.strip())
+            except ValueError as exc:
+                raise MistError(
+                    ErrorCode.VALIDATION_ERROR,
+                    f"Unsupported storage mode: {mode!r}",
+                ) from exc
+        else:
+            raise MistError(ErrorCode.VALIDATION_ERROR, f"Unsupported storage mode: {mode!r}")
+
+        self._config.storage_mode = parsed
+        self.save_core()
+        self.events.emit(ConfigChangedEvent(reason="storage_mode_changed"))
+        return parsed
 
     def save_core(self) -> None:
         self._write_json_atomic(
@@ -285,9 +329,12 @@ class ConfigRepository:
             else CORE_CONFIG_VERSION
         )
 
+        storage_mode = StorageMode.parse(raw.get("storage_mode"))
+
         return CoreConfig(
             version=normalized_version,
             lang=lang,
+            storage_mode=storage_mode,
             default_account_id=default_id,
             accounts=accounts,
         )

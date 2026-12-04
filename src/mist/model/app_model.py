@@ -7,10 +7,11 @@ import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 from mist.model.api import MisskeyApiClient
-from mist.model.config import ConfigRepository
+from mist.model.config import ConfigRepository, get_db_path
 from mist.model.domain import (
     DEFAULT_INSTANCE,
     AccountConfig,
@@ -20,6 +21,7 @@ from mist.model.domain import (
     Note,
     NoteDraft,
     Notification,
+    StorageMode,
     TimelineType,
     User,
     Visibility,
@@ -27,11 +29,14 @@ from mist.model.domain import (
 )
 from mist.model.errors import AuthRequiredError, ErrorCode, MistError
 from mist.model.events import EventDispatcher
+from mist.model.sqlite_store import (
+    SqliteDatabase,
+    SqliteEmojiStore,
+    SqliteNoteStore,
+    SqliteNotificationStore,
+)
 from mist.model.store import (
     EmojiStore,
-    InMemoryEmojiStore,
-    InMemoryNoteStore,
-    InMemoryNotificationStore,
     NoteStore,
     NotificationStore,
 )
@@ -78,6 +83,8 @@ class AppModel:
         *,
         config: ConfigRepository | None = None,
         api: MisskeyApiClient | None = None,
+        db: SqliteDatabase | None = None,
+        db_path: str | Path | None = None,
         note_store: NoteStore | None = None,
         emoji_store: EmojiStore | None = None,
         notification_store: NotificationStore | None = None,
@@ -86,16 +93,32 @@ class AppModel:
     ) -> None:
         self.config = config if config is not None else ConfigRepository()
         self.api = api if api is not None else MisskeyApiClient()
+
+        needs_default_store = (
+            note_store is None or emoji_store is None or notification_store is None
+        )
+        self._db: SqliteDatabase | None = db
+        self._owns_db: bool = False
+        if self._db is None and needs_default_store:
+            if db_path is not None:
+                target_path: str | Path = db_path
+            elif self.config.storage_mode == StorageMode.SQLITE_FILE:
+                target_path = get_db_path()
+            else:
+                target_path = ":memory:"
+            self._db = SqliteDatabase(target_path)
+            self._owns_db = True
+
         self.note_store: NoteStore = (
-            note_store if note_store is not None else InMemoryNoteStore()
+            note_store if note_store is not None else SqliteNoteStore(self._db)  # type: ignore[arg-type]
         )
         self.emoji_store: EmojiStore = (
-            emoji_store if emoji_store is not None else InMemoryEmojiStore()
+            emoji_store if emoji_store is not None else SqliteEmojiStore(self._db)  # type: ignore[arg-type]
         )
         self.notification_store: NotificationStore = (
             notification_store
             if notification_store is not None
-            else InMemoryNotificationStore(note_store=self.note_store)
+            else SqliteNotificationStore(self._db, note_store=self.note_store)  # type: ignore[arg-type]
         )
         self.streaming: StreamingService = (
             streaming
@@ -120,6 +143,10 @@ class AppModel:
         self._current_user: User | None = None
         self._current_meta: InstanceMeta | None = None
         self._current_icon_bytes: bytes | None = None
+
+    @property
+    def database(self) -> SqliteDatabase | None:
+        return self._db
 
     @property
     def current_instance(self) -> str:
@@ -626,3 +653,5 @@ class AppModel:
     async def aclose(self) -> None:
         await self.stop_streaming()
         await self.api.aclose()
+        if self._owns_db and self._db is not None:
+            self._db.close()

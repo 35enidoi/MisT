@@ -244,7 +244,7 @@ src/mist/
 - [x] **Step 3-1: WebSocket ストリーミング導入（`brominecore`）**
   - `model/streaming.py`（`StreamingService`）を追加し、既存の `asyncio` ループ上で `brominecore` を実行。
   - タイムラインチャンネル（HTL/LTL/STL/GTL）の動的購読切替、`MAIN` チャンネル（リアルタイム通知）、`ws_subnote`（リアクション等のリアルタイム更新）を受信し、`Store` 更新 ➔ 既存の Observer 口から上位へ通知。
-- [ ] **Step 3-2: ストレージの SQLite 化**
+- [x] **Step 3-2: ストレージの SQLite 化**
   - `NoteStore` / `EmojiStore` / `NotificationStore` の `sqlite3` 実装を追加（デフォルト `:memory:`、設定によりファイル DB へ切替可能）。
   - ハイブリッドスキーマ（検索・ソート用カラム＋柔軟な JSON ペイロード）により、大規模カスタム絵文字の高速検索や将来のマルチアカウント同時接続に対応。
 - [ ] **Step 3-3: GUI フロントエンドの追加**

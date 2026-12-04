@@ -6,7 +6,7 @@ from typing import Any
 
 from mist.model.app_model import AppModel, SessionChangedEvent
 from mist.model.config import ConfigChangedEvent
-from mist.model.domain import AccountConfig, InstanceMeta, MiAuthSession
+from mist.model.domain import AccountConfig, InstanceMeta, MiAuthSession, StorageMode
 from mist.model.errors import ErrorCode, MistError
 from mist.viewmodel.base import BaseViewModel
 
@@ -62,6 +62,14 @@ class ConfigViewModel(BaseViewModel):
     @property
     def lang(self) -> str:
         return self._model.config.lang
+
+    @property
+    def storage_mode(self) -> StorageMode:
+        return self._model.config.storage_mode
+
+    @property
+    def available_storage_modes(self) -> tuple[StorageMode, ...]:
+        return (StorageMode.SQLITE_MEMORY, StorageMode.SQLITE_FILE)
 
     @property
     def pending_miauth(self) -> MiAuthSession | None:
@@ -198,6 +206,15 @@ class ConfigViewModel(BaseViewModel):
         try:
             self._model.config.set_lang(lang)
             self._notify_info("config.lang_updated", lang=lang)
+            return True
+        except MistError as exc:
+            self._notify_exception(exc)
+            return False
+
+    def set_storage_mode(self, mode: StorageMode | str) -> bool:
+        try:
+            updated = self._model.config.set_storage_mode(mode)
+            self._notify_info("config.storage_mode_updated", mode=updated.value)
             return True
         except MistError as exc:
             self._notify_exception(exc)

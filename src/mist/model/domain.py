@@ -82,6 +82,22 @@ class NotificationType(StrEnum):
         return cls.OTHER
 
 
+class StorageMode(StrEnum):
+    """Supported backing storage modes for local SQLite stores."""
+
+    SQLITE_MEMORY = "sqlite_memory"
+    SQLITE_FILE = "sqlite_file"
+
+    @classmethod
+    def parse(cls, value: Any) -> StorageMode:
+        if isinstance(value, str):
+            try:
+                return cls(value)
+            except ValueError:
+                pass
+        return cls.SQLITE_MEMORY
+
+
 @dataclass(slots=True)
 class AccountConfig:
     """Persisted credentials and preferences for one Misskey account."""
@@ -105,6 +121,7 @@ class CoreConfig:
 
     version: int = CORE_CONFIG_VERSION
     lang: str = DEFAULT_LANG
+    storage_mode: StorageMode = StorageMode.SQLITE_MEMORY
     default_account_id: str | None = None
     accounts: list[AccountConfig] = field(default_factory=list)
 

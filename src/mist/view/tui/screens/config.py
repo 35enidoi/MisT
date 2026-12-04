@@ -235,6 +235,22 @@ class ConfigScreen(Screen[None]):
                     allow_blank=False,
                     id="sel-theme",
                 )
+
+                storage_options = [
+                    (self._translator.t(f"config.storage.{mode.value}"), mode.value)
+                    for mode in self._vm.available_storage_modes
+                ]
+                yield Static(
+                    self._translator.t("config.storage_mode"),
+                    id="lbl-storage",
+                    markup=False,
+                )
+                yield Select(
+                    storage_options,
+                    value=self._vm.storage_mode.value,
+                    allow_blank=False,
+                    id="sel-storage",
+                )
         yield Footer()
 
     def on_mount(self) -> None:
@@ -333,6 +349,19 @@ class ConfigScreen(Screen[None]):
         )
         self.query_one("#lbl-lang", Static).update(self._translator.t("config.language"))
         self.query_one("#lbl-theme", Static).update(self._translator.t("config.theme"))
+        self.query_one("#lbl-storage", Static).update(self._translator.t("config.storage_mode"))
+        storage_select = self.query_one("#sel-storage", Select)
+        self._suppress_select_events = True
+        try:
+            storage_select.set_options(
+                [
+                    (self._translator.t(f"config.storage.{mode.value}"), mode.value)
+                    for mode in self._vm.available_storage_modes
+                ]
+            )
+            storage_select.value = self._vm.storage_mode.value
+        finally:
+            self._suppress_select_events = False
 
     def _render_state(self) -> None:
         acc_label = (
@@ -473,6 +502,9 @@ class ConfigScreen(Screen[None]):
         elif event.select.id == "sel-theme" and isinstance(event.value, str):
             if event.value != self.app.theme:
                 self._on_theme_changed(event.value)
+        elif event.select.id == "sel-storage" and isinstance(event.value, str):
+            if event.value != self._vm.storage_mode.value:
+                self._vm.set_storage_mode(event.value)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         btn_id = event.button.id or ""

@@ -24,6 +24,8 @@ CUI だと操作が難しいけど GUI だとデスクトップ環境（あと�
 - CUI みたいでかっこいい
 - GUI のような操作感（`Textual` ベース・テーマ切替対応）
 - UI 非依存の MVVM 構成（将来的な GUI フロントエンド追加を見据えた設計）
+- `brominecore` による WebSocket リアルタイムストリーミング（TL・通知・リアクション更新）
+- `sqlite3` ハイブリッドキャッシュ（既定 `:memory:`、設定画面からディスク DB 保存へ切替可能）
 
 ## 使い方
 Python 3.12 以上と [uv](https://docs.astral.sh/uv/) が必要です。
@@ -51,6 +53,7 @@ uv run pytest
 ## 使っている主なライブラリ
 - [Textual](https://github.com/Textualize/textual)
 - [HTTPX](https://github.com/encode/httpx)
+- [brominecore](https://pypi.org/project/brominecore/)
 - [platformdirs](https://github.com/tox-dev/platformdirs)
 - [Pillow](https://python-pillow.org/)
 
