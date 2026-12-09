@@ -153,6 +153,7 @@ class NotificationScreen(Screen[None]):
         self._last_follow_btn_state: tuple[bool, str] | None = None
         self._last_rendered_selected: NotificationViewItem | None = None
         self._has_rendered_detail = False
+        self._last_highlighted_index: int | None = None
 
     @property
     def split_ratio(self) -> float:
@@ -189,6 +190,7 @@ class NotificationScreen(Screen[None]):
                 )
                 yield ScrollNotifyListView(
                     on_near_bottom=self._on_list_scrolled_near_bottom,
+                    on_near_top=self._on_list_scrolled_near_top,
                     id="ntf-list",
                 )
             yield PaneSplitter(
@@ -401,9 +403,22 @@ class NotificationScreen(Screen[None]):
         if should_load:
             self.run_worker(self._vm.load_more, exclusive=True, group="ntf_fetch")
 
+    def _maybe_auto_load_newer(self, *, from_scroll: bool = False) -> None:
+        should_load = (
+            self._vm.can_auto_load_newer_from_scroll()
+            if from_scroll
+            else self._vm.should_auto_load_newer()
+        )
+        if should_load:
+            self._vm.load_newer()
+
     def _on_list_scrolled_near_bottom(self) -> None:
         if not self._syncing_list:
             self._maybe_auto_load_more(from_scroll=True)
+
+    def _on_list_scrolled_near_top(self) -> None:
+        if not self._syncing_list:
+            self._maybe_auto_load_newer(from_scroll=True)
 
     def _apply_split_ratio(self, ratio: float) -> None:
         clamped = clamp_split_ratio(ratio)
@@ -419,12 +434,19 @@ class NotificationScreen(Screen[None]):
         if self._syncing_list or event.item is None:
             return
         if isinstance(event.item, _NotificationListItem):
+            prev_idx = self._last_highlighted_index
             self._vm.select_notification(event.item.notification_id)
-            self._maybe_auto_load_more()
+            cur_idx = self._vm.selected_index
+            self._last_highlighted_index = cur_idx
+            if prev_idx is not None and cur_idx is not None and cur_idx < prev_idx:
+                self._maybe_auto_load_newer()
+            else:
+                self._maybe_auto_load_more()
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         if isinstance(event.item, _NotificationListItem):
             self._vm.select_notification(event.item.notification_id)
+            self._last_highlighted_index = self._vm.selected_index
             self._maybe_auto_load_more()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -458,6 +480,7 @@ class NotificationScreen(Screen[None]):
 
     def action_cursor_up(self) -> None:
         self._vm.select_prev()
+        self._maybe_auto_load_newer()
 
     def action_shrink_split(self) -> None:
         self._apply_split_ratio(self._split_ratio - SPLIT_STEP)

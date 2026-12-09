@@ -148,7 +148,7 @@ async def sync_list_view_incremental(
                 apply_list_selection(list_view, selected_index, ensure_visible=False)
             return new_signatures
 
-    # Case 6: Sliding window (head prepend + tail trim, common on manual refresh)
+    # Case 6a: Upward sliding window (head prepend + tail trim, e.g. streaming at 100-item cap / load_newer)
     if dom_aligned and old_ids and old_ids[0] in new_ids:
         head_add = new_ids.index(old_ids[0])
         overlap_len = len(new_ids) - head_add
@@ -169,6 +169,27 @@ async def sync_list_view_incremental(
                 apply_list_selection(list_view, selected_index, ensure_visible=(selected_index == 0))
             return new_signatures
 
+    # Case 6b: Downward sliding window (head trim + tail append, e.g. load_more past 100-item cap)
+    if dom_aligned and new_ids and new_ids[0] in old_ids:
+        head_drop = old_ids.index(new_ids[0])
+        overlap_len = len(old_ids) - head_drop
+        if 0 < head_drop < len(old_ids) and overlap_len <= len(new_ids) and old_ids[head_drop:] == new_ids[:overlap_len]:
+            head_drop_indices = list(range(head_drop))
+            tail_widgets = [make_widget(item) for item in items[overlap_len:]]
+            with list_view.app.batch_update(), list_view.prevent(ListView.Highlighted):
+                for idx in range(overlap_len):
+                    if force_refresh_text or new_signatures[idx] != prev_signatures[head_drop + idx]:
+                        children[head_drop + idx].update_item(items[idx])  # type: ignore[attr-defined]
+                await list_view.remove_items(head_drop_indices)
+                if not list_view.is_attached:
+                    return prev_signatures
+                if tail_widgets:
+                    await list_view.extend(tail_widgets)
+                    if not list_view.is_attached:
+                        return prev_signatures
+                apply_list_selection(list_view, selected_index, ensure_visible=True)
+            return new_signatures
+
     # Case 7: Full replacement fallback (initial load, timeline/account switch, disjoint reorder)
     with list_view.app.batch_update(), list_view.prevent(ListView.Highlighted):
         if children:
@@ -183,22 +204,27 @@ async def sync_list_view_incremental(
 
 
 class ScrollNotifyListView(ListView):
-    """ListView that notifies its owner when scrolled near the bottom."""
+    """ListView that notifies its owner when scrolled near the bottom or top."""
 
     def __init__(
         self,
         *,
         on_near_bottom: Callable[[], None],
+        on_near_top: Callable[[], None] | None = None,
         id: str | None = None,
     ) -> None:
         super().__init__(id=id)
         self._on_near_bottom = on_near_bottom
+        self._on_near_top = on_near_top
 
     def watch_scroll_y(self, old_value: float, new_value: float) -> None:
         super().watch_scroll_y(old_value, new_value)
         if new_value > old_value and self.max_scroll_y > 0:
             if self.max_scroll_y - new_value <= 6:
                 self._on_near_bottom()
+        elif new_value < old_value and self._on_near_top is not None:
+            if new_value <= 6:
+                self._on_near_top()
 
 _VISIBILITY_STYLES: dict[Visibility, str] = {
     Visibility.HOME: "bold cyan",

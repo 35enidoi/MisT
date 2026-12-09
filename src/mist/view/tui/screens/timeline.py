@@ -127,6 +127,7 @@ class TimelineScreen(Screen[None]):
         self._last_follow_btn_state: tuple[bool, str] | None = None
         self._last_can_act: bool | None = None
         self._last_rendered_lang: str = translator.lang
+        self._last_highlighted_index: int | None = None
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -155,6 +156,7 @@ class TimelineScreen(Screen[None]):
                 )
                 yield ScrollNotifyListView(
                     on_near_bottom=self._on_list_scrolled_near_bottom,
+                    on_near_top=self._on_list_scrolled_near_top,
                     id="note-list",
                 )
             yield PaneSplitter(
@@ -265,7 +267,13 @@ class TimelineScreen(Screen[None]):
             " | " + self._translator.t("common.loading") if self._vm.is_loading else ""
         )
         stream_badge = self._translator.t(f"timeline.stream.{self._vm.stream_status.value}")
-        stream_str = f" | {stream_badge}" if stream_badge else ""
+        history_badge = (
+            self._translator.t("timeline.history_window_badge")
+            if self._vm.has_newer_in_store
+            else ""
+        )
+        extra_parts = [p for p in (history_badge, stream_badge) if p]
+        stream_str = " | " + " | ".join(extra_parts) if extra_parts else ""
         tl_label = self._translator.t(f"timeline.type.{self._vm.current_timeline.value}")
         status_text = self._translator.t(
             "timeline.status_bar",
@@ -427,6 +435,7 @@ class TimelineScreen(Screen[None]):
             self._syncing_list = False
         self._update_note_action_buttons()
         self.query_one("#note-detail-pane", NoteDetailPanel).show_note(self._vm.selected_note)
+        self._last_highlighted_index = self._vm.selected_index
 
     def _maybe_auto_load_more(self, *, from_scroll: bool = False) -> None:
         should_load = (
@@ -437,20 +446,40 @@ class TimelineScreen(Screen[None]):
         if should_load:
             self.run_worker(self._vm.load_more, exclusive=True, group="tl_fetch")
 
+    def _maybe_auto_load_newer(self, *, from_scroll: bool = False) -> None:
+        should_load = (
+            self._vm.can_auto_load_newer_from_scroll()
+            if from_scroll
+            else self._vm.should_auto_load_newer()
+        )
+        if should_load:
+            self._vm.load_newer()
+
     def _on_list_scrolled_near_bottom(self) -> None:
         if not self._syncing_list:
             self._maybe_auto_load_more(from_scroll=True)
+
+    def _on_list_scrolled_near_top(self) -> None:
+        if not self._syncing_list:
+            self._maybe_auto_load_newer(from_scroll=True)
 
     def on_list_view_highlighted(self, event: ListView.Highlighted) -> None:
         if self._syncing_list or event.item is None:
             return
         if isinstance(event.item, NoteListItem):
+            prev_idx = self._last_highlighted_index
             self._vm.select_note(event.item.note_id)
-            self._maybe_auto_load_more()
+            cur_idx = self._vm.selected_index
+            self._last_highlighted_index = cur_idx
+            if prev_idx is not None and cur_idx is not None and cur_idx < prev_idx:
+                self._maybe_auto_load_newer()
+            else:
+                self._maybe_auto_load_more()
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         if isinstance(event.item, NoteListItem):
             self._vm.select_note(event.item.note_id)
+            self._last_highlighted_index = self._vm.selected_index
             self._maybe_auto_load_more()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -544,6 +573,7 @@ class TimelineScreen(Screen[None]):
 
     def action_cursor_up(self) -> None:
         self._vm.select_prev()
+        self._maybe_auto_load_newer()
 
     def _apply_split_ratio(self, ratio: float) -> None:
         clamped = clamp_split_ratio(ratio)

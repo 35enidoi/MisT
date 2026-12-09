@@ -12,7 +12,7 @@ import logging
 import os
 import sqlite3
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -44,6 +44,10 @@ logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
 _ALIAS_SEP = "\x1f"
+DEFAULT_MEMORY_MAX_TIMELINE_ENTRIES = 500
+DEFAULT_MEMORY_MAX_NOTIFICATIONS = 500
+_GC_PRUNE_INTERVAL = 50
+_UNSET: Any = object()
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS notes (
@@ -402,9 +406,27 @@ class SqliteDatabase:
 class SqliteNoteStore:
     """SQLite-backed centralized NoteStore implementing the `NoteStore` protocol."""
 
-    def __init__(self, db: SqliteDatabase) -> None:
+    def __init__(
+        self,
+        db: SqliteDatabase,
+        *,
+        max_timeline_entries: int | None = _UNSET,
+    ) -> None:
         self._db = db
+        if max_timeline_entries is _UNSET:
+            self._max_timeline_entries: int | None = (
+                DEFAULT_MEMORY_MAX_TIMELINE_ENTRIES if db.is_memory else None
+            )
+        else:
+            self._max_timeline_entries = (
+                max(1, max_timeline_entries) if max_timeline_entries is not None else None
+            )
+        self._pruned_since_gc = 0
         self.events = EventDispatcher[StoreEvent]()
+
+    @property
+    def max_timeline_entries(self) -> int | None:
+        return self._max_timeline_entries
 
     def upsert_note(self, note: Note) -> None:
         with self._db.transaction() as conn:
@@ -450,6 +472,7 @@ class SqliteNoteStore:
         append: bool = False,
     ) -> list[str]:
         upserted_by_instance: dict[str, list[str]] = {}
+        added_ids: list[str] = []
         with self._db.transaction() as conn:
             for note in notes:
                 ids = self._upsert_note_recursive(conn, note)
@@ -468,6 +491,7 @@ class SqliteNoteStore:
                     if note.id and note.id not in seen:
                         rows_to_insert.append((instance, timeline.value, note.id, pos))
                         seen.add(note.id)
+                        added_ids.append(note.id)
                         pos += 1.0
                 if rows_to_insert:
                     conn.executemany(
@@ -499,6 +523,7 @@ class SqliteNoteStore:
                         (instance, timeline.value, note.id, pos),
                     )
                     if cur.rowcount > 0:
+                        added_ids.append(note.id)
                         pos += 1.0
 
             ordered_ids = [
@@ -521,6 +546,9 @@ class SqliteNoteStore:
                 instance=instance,
                 timeline=timeline,
                 note_ids=tuple(ordered_ids),
+                operation="append" if append else "replace",
+                added_ids=tuple(added_ids),
+                total_count=len(ordered_ids),
             )
         )
         return ordered_ids
@@ -561,18 +589,16 @@ class SqliteNoteStore:
                     """,
                     (instance, timeline.value, note.id, new_pos),
                 )
-            ordered_ids = [
-                str(r["note_id"])
-                for r in conn.execute(
-                    """
-                    SELECT note_id
-                    FROM timeline_entries
-                    WHERE instance = ? AND timeline = ?
-                    ORDER BY position ASC
-                    """,
-                    (instance, timeline.value),
-                ).fetchall()
-            ]
+            self._prune_timeline_conn(conn, instance, timeline)
+            count_row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM timeline_entries
+                WHERE instance = ? AND timeline = ?
+                """,
+                (instance, timeline.value),
+            ).fetchone()
+            total = int(count_row["cnt"]) if count_row is not None else 0
 
         if upserted_ids:
             self.events.emit(
@@ -582,7 +608,10 @@ class SqliteNoteStore:
             TimelineUpdatedEvent(
                 instance=instance,
                 timeline=timeline,
-                note_ids=tuple(ordered_ids),
+                note_ids=(note.id,) if note.id else (),
+                operation="prepend",
+                added_ids=(note.id,) if note.id else (),
+                total_count=total,
             )
         )
 
@@ -590,25 +619,170 @@ class SqliteNoteStore:
         self,
         instance: str,
         timeline: TimelineType,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[Note]:
+        start = max(0, offset)
         with self._db.read() as conn:
-            rows = conn.execute(
-                """
-                SELECT n.instance, n.note_id, n.created_at, n.user_id, n.username,
-                       n.renote_id, n.reply_id, n.visibility, n.reactions_json,
-                       n.my_reaction, n.payload_json
-                FROM timeline_entries t
-                JOIN notes n
-                  ON n.instance = t.instance AND n.note_id = t.note_id
-                WHERE t.instance = ? AND t.timeline = ?
-                ORDER BY t.position ASC
-                """,
-                (instance, timeline.value),
-            ).fetchall()
+            if limit is None and start == 0:
+                rows = conn.execute(
+                    """
+                    SELECT n.instance, n.note_id, n.created_at, n.user_id, n.username,
+                           n.renote_id, n.reply_id, n.visibility, n.reactions_json,
+                           n.my_reaction, n.payload_json
+                    FROM timeline_entries t
+                    JOIN notes n
+                      ON n.instance = t.instance AND n.note_id = t.note_id
+                    WHERE t.instance = ? AND t.timeline = ?
+                    ORDER BY t.position ASC
+                    """,
+                    (instance, timeline.value),
+                ).fetchall()
+            else:
+                sql_limit = -1 if limit is None else max(0, limit)
+                rows = conn.execute(
+                    """
+                    SELECT n.instance, n.note_id, n.created_at, n.user_id, n.username,
+                           n.renote_id, n.reply_id, n.visibility, n.reactions_json,
+                           n.my_reaction, n.payload_json
+                    FROM timeline_entries t
+                    JOIN notes n
+                      ON n.instance = t.instance AND n.note_id = t.note_id
+                    WHERE t.instance = ? AND t.timeline = ?
+                    ORDER BY t.position ASC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (instance, timeline.value, sql_limit, start),
+                ).fetchall()
             if not rows:
                 return []
             base_notes = [_row_to_note(r) for r in rows]
             return self._resolve_notes_batch(conn, instance, base_notes)
+
+    def get_timeline_count(
+        self,
+        instance: str,
+        timeline: TimelineType,
+    ) -> int:
+        with self._db.read() as conn:
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM timeline_entries
+                WHERE instance = ? AND timeline = ?
+                """,
+                (instance, timeline.value),
+            ).fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+    def get_timeline_index(
+        self,
+        instance: str,
+        timeline: TimelineType,
+        note_id: str,
+    ) -> int | None:
+        with self._db.read() as conn:
+            pos_row = conn.execute(
+                """
+                SELECT position
+                FROM timeline_entries
+                WHERE instance = ? AND timeline = ? AND note_id = ?
+                """,
+                (instance, timeline.value, note_id),
+            ).fetchone()
+            if pos_row is None:
+                return None
+            idx_row = conn.execute(
+                """
+                SELECT COUNT(*) AS idx
+                FROM timeline_entries
+                WHERE instance = ? AND timeline = ? AND position < ?
+                """,
+                (instance, timeline.value, pos_row["position"]),
+            ).fetchone()
+        return int(idx_row["idx"]) if idx_row is not None else None
+
+    def get_oldest_timeline_note_id(
+        self,
+        instance: str,
+        timeline: TimelineType,
+    ) -> str | None:
+        with self._db.read() as conn:
+            row = conn.execute(
+                """
+                SELECT note_id
+                FROM timeline_entries
+                WHERE instance = ? AND timeline = ?
+                ORDER BY position DESC
+                LIMIT 1
+                """,
+                (instance, timeline.value),
+            ).fetchone()
+        return str(row["note_id"]) if row is not None else None
+
+    def gc_orphan_notes(self, instance: str) -> int:
+        """Delete notes no longer referenced by any timeline entry, notification, or nested link."""
+        with self._db.transaction() as conn:
+            return self._gc_orphan_notes_conn(conn, instance)
+
+    def _prune_timeline_conn(
+        self,
+        conn: sqlite3.Connection,
+        instance: str,
+        timeline: TimelineType,
+    ) -> int:
+        max_entries = self._max_timeline_entries
+        if max_entries is None:
+            return 0
+        cur = conn.execute(
+            """
+            DELETE FROM timeline_entries
+            WHERE rowid IN (
+                SELECT rowid
+                FROM timeline_entries
+                WHERE instance = ? AND timeline = ?
+                ORDER BY position ASC
+                LIMIT -1 OFFSET ?
+            )
+            """,
+            (instance, timeline.value, max_entries),
+        )
+        pruned = cur.rowcount if cur.rowcount > 0 else 0
+        if pruned > 0:
+            self._pruned_since_gc += pruned
+            gc_interval = min(_GC_PRUNE_INTERVAL, max(1, max_entries // 2))
+            if self._pruned_since_gc >= gc_interval:
+                self._pruned_since_gc = 0
+                self._gc_orphan_notes_conn(conn, instance)
+        return pruned
+
+    @staticmethod
+    def _gc_orphan_notes_conn(conn: sqlite3.Connection, instance: str) -> int:
+        cur = conn.execute(
+            """
+            WITH RECURSIVE reachable(note_id) AS (
+                SELECT note_id FROM timeline_entries WHERE instance = ?
+                UNION
+                SELECT note_id FROM notifications WHERE instance = ? AND note_id IS NOT NULL
+                UNION
+                SELECT n.renote_id
+                FROM notes n
+                JOIN reachable r ON n.note_id = r.note_id
+                WHERE n.instance = ? AND n.renote_id IS NOT NULL
+                UNION
+                SELECT n.reply_id
+                FROM notes n
+                JOIN reachable r ON n.note_id = r.note_id
+                WHERE n.instance = ? AND n.reply_id IS NOT NULL
+            )
+            DELETE FROM notes
+            WHERE instance = ?
+              AND note_id NOT IN (SELECT note_id FROM reachable)
+            """,
+            (instance, instance, instance, instance, instance),
+        )
+        return cur.rowcount if cur.rowcount > 0 else 0
 
     def clear_timeline(
         self,
@@ -776,7 +950,13 @@ class SqliteNoteStore:
             self.events.emit(NotesDeletedEvent(instance=instance, note_ids=(note_id,)))
             for tl, ids_tuple in affected_tls:
                 self.events.emit(
-                    TimelineUpdatedEvent(instance=instance, timeline=tl, note_ids=ids_tuple)
+                    TimelineUpdatedEvent(
+                        instance=instance,
+                        timeline=tl,
+                        note_ids=ids_tuple,
+                        operation="delete",
+                        total_count=len(ids_tuple),
+                    )
                 )
         return removed
 
@@ -1077,9 +1257,19 @@ class SqliteNotificationStore:
         self,
         db: SqliteDatabase,
         note_store: NoteStore | None = None,
+        *,
+        max_notifications: int | None = _UNSET,
     ) -> None:
         self._db = db
         self._note_store = note_store
+        if max_notifications is _UNSET:
+            self._max_notifications: int | None = (
+                DEFAULT_MEMORY_MAX_NOTIFICATIONS if db.is_memory else None
+            )
+        else:
+            self._max_notifications = (
+                max(1, max_notifications) if max_notifications is not None else None
+            )
         self.events = EventDispatcher[StoreEvent]()
 
     def set_notifications(
@@ -1095,6 +1285,7 @@ class SqliteNotificationStore:
             if embedded_notes:
                 self._note_store.upsert_notes(embedded_notes)
 
+        added_ids: list[str] = []
         with self._db.transaction() as conn:
             if not append:
                 conn.execute("DELETE FROM notifications WHERE instance = ?", (instance,))
@@ -1105,6 +1296,7 @@ class SqliteNotificationStore:
                     if item.id and item.id not in seen:
                         rows.append(self._notification_row_tuple(instance, item, pos))
                         seen.add(item.id)
+                        added_ids.append(item.id)
                         pos += 1.0
                 if rows:
                     conn.executemany(
@@ -1141,6 +1333,7 @@ class SqliteNotificationStore:
                         self._notification_row_tuple(instance, item, pos),
                     )
                     if cur.rowcount > 0:
+                        added_ids.append(item.id)
                         pos += 1.0
 
             count_row = conn.execute(
@@ -1149,7 +1342,14 @@ class SqliteNotificationStore:
             ).fetchone()
             total = int(count_row["cnt"]) if count_row is not None else 0
 
-        self.events.emit(NotificationsUpdatedEvent(instance=instance, count=total))
+        self.events.emit(
+            NotificationsUpdatedEvent(
+                instance=instance,
+                count=total,
+                operation="append" if append else "replace",
+                added_ids=tuple(added_ids),
+            )
+        )
 
     def prepend_notification(
         self,
@@ -1184,25 +1384,71 @@ class SqliteNotificationStore:
                     """,
                     self._notification_row_tuple(instance, notification, new_pos),
                 )
+            if self._max_notifications is not None:
+                conn.execute(
+                    """
+                    DELETE FROM notifications
+                    WHERE rowid IN (
+                        SELECT rowid
+                        FROM notifications
+                        WHERE instance = ?
+                        ORDER BY position ASC
+                        LIMIT -1 OFFSET ?
+                    )
+                    """,
+                    (instance, self._max_notifications),
+                )
             count_row = conn.execute(
                 "SELECT COUNT(*) AS cnt FROM notifications WHERE instance = ?",
                 (instance,),
             ).fetchone()
             total = int(count_row["cnt"]) if count_row is not None else 0
 
-        self.events.emit(NotificationsUpdatedEvent(instance=instance, count=total))
+        self.events.emit(
+            NotificationsUpdatedEvent(
+                instance=instance,
+                count=total,
+                operation="prepend",
+                added_ids=(notification.id,) if notification.id else (),
+            )
+        )
 
-    def get_notifications(self, instance: str) -> list[Notification]:
+    def get_notifications(
+        self,
+        instance: str,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+        types: Collection[NotificationType] | None = None,
+    ) -> list[Notification]:
+        start = max(0, offset)
+        params: list[Any] = [instance]
+        where_clause = "WHERE instance = ?"
+        if types is not None:
+            type_values = [t.value for t in types]
+            if not type_values:
+                return []
+            placeholders = ",".join("?" for _ in type_values)
+            where_clause += f" AND type IN ({placeholders})"
+            params.extend(type_values)
+
+        limit_clause = ""
+        if limit is not None or start > 0:
+            sql_limit = -1 if limit is None else max(0, limit)
+            limit_clause = "LIMIT ? OFFSET ?"
+            params.extend([sql_limit, start])
+
         with self._db.read() as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT instance, notification_id, created_at, type, raw_type,
                        note_id, reaction, payload_json
                 FROM notifications
-                WHERE instance = ?
+                {where_clause}
                 ORDER BY position ASC
+                {limit_clause}
                 """,
-                (instance,),
+                params,
             ).fetchall()
 
         result: list[Notification] = []
@@ -1236,6 +1482,75 @@ class SqliteNotificationStore:
             )
         return result
 
+    def get_notification_count(
+        self,
+        instance: str,
+        *,
+        types: Collection[NotificationType] | None = None,
+    ) -> int:
+        params: list[Any] = [instance]
+        where_clause = "WHERE instance = ?"
+        if types is not None:
+            type_values = [t.value for t in types]
+            if not type_values:
+                return 0
+            placeholders = ",".join("?" for _ in type_values)
+            where_clause += f" AND type IN ({placeholders})"
+            params.extend(type_values)
+        with self._db.read() as conn:
+            row = conn.execute(
+                f"SELECT COUNT(*) AS cnt FROM notifications {where_clause}",
+                params,
+            ).fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+    def get_notification_index(
+        self,
+        instance: str,
+        notification_id: str,
+        *,
+        types: Collection[NotificationType] | None = None,
+    ) -> int | None:
+        with self._db.read() as conn:
+            pos_row = conn.execute(
+                """
+                SELECT position, type
+                FROM notifications
+                WHERE instance = ? AND notification_id = ?
+                """,
+                (instance, notification_id),
+            ).fetchone()
+            if pos_row is None:
+                return None
+            params: list[Any] = [instance, pos_row["position"]]
+            where_clause = "WHERE instance = ? AND position < ?"
+            if types is not None:
+                type_values = [t.value for t in types]
+                if str(pos_row["type"]) not in type_values:
+                    return None
+                placeholders = ",".join("?" for _ in type_values)
+                where_clause += f" AND type IN ({placeholders})"
+                params.extend(type_values)
+            idx_row = conn.execute(
+                f"SELECT COUNT(*) AS idx FROM notifications {where_clause}",
+                params,
+            ).fetchone()
+        return int(idx_row["idx"]) if idx_row is not None else None
+
+    def get_oldest_notification_id(self, instance: str) -> str | None:
+        with self._db.read() as conn:
+            row = conn.execute(
+                """
+                SELECT notification_id
+                FROM notifications
+                WHERE instance = ?
+                ORDER BY position DESC
+                LIMIT 1
+                """,
+                (instance,),
+            ).fetchone()
+        return str(row["notification_id"]) if row is not None else None
+
     def clear(self, instance: str | None = None) -> None:
         if instance is None:
             with self._db.transaction() as conn:
@@ -1243,13 +1558,17 @@ class SqliteNotificationStore:
                 conn.execute("DELETE FROM notifications")
             for row in inst_rows:
                 self.events.emit(
-                    NotificationsUpdatedEvent(instance=str(row["instance"]), count=0)
+                    NotificationsUpdatedEvent(
+                        instance=str(row["instance"]),
+                        count=0,
+                        operation="clear",
+                    )
                 )
             return
 
         with self._db.transaction() as conn:
             conn.execute("DELETE FROM notifications WHERE instance = ?", (instance,))
-        self.events.emit(NotificationsUpdatedEvent(instance=instance, count=0))
+        self.events.emit(NotificationsUpdatedEvent(instance=instance, count=0, operation="clear"))
 
     @staticmethod
     def _notification_row_tuple(

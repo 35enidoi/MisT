@@ -70,6 +70,7 @@
   "timeline.stream.connecting": "◌接続中",
   "timeline.stream.error": "⚠切断",
   "timeline.stream.disconnected": "",
+  "timeline.history_window_badge": "⏪過去閲覧",
   "timeline.status_bar": "[{tl}] {instance} | {account} | {count} 件{stream}{loading}",
   "create_note.title": "ノート作成",
   "create_note.text_label": "本文",

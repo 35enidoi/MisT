@@ -6,11 +6,11 @@ without touching ViewModels or Views.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
-from typing import Protocol
+from typing import Literal, Protocol
 
-from mist.model.domain import Emoji, Note, Notification, TimelineType
+from mist.model.domain import Emoji, Note, Notification, NotificationType, TimelineType
 from mist.model.events import EventDispatcher
 
 
@@ -37,6 +37,9 @@ class TimelineUpdatedEvent:
     instance: str
     timeline: TimelineType
     note_ids: tuple[str, ...]
+    operation: Literal["replace", "prepend", "append", "delete", "clear"] = "replace"
+    added_ids: tuple[str, ...] = ()
+    total_count: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +56,8 @@ class NotificationsUpdatedEvent:
 
     instance: str
     count: int
+    operation: Literal["replace", "prepend", "append", "clear"] = "replace"
+    added_ids: tuple[str, ...] = ()
 
 
 StoreEvent = (
@@ -95,7 +100,29 @@ class NoteStore(Protocol):
         self,
         instance: str,
         timeline: TimelineType,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[Note]: ...
+
+    def get_timeline_count(
+        self,
+        instance: str,
+        timeline: TimelineType,
+    ) -> int: ...
+
+    def get_timeline_index(
+        self,
+        instance: str,
+        timeline: TimelineType,
+        note_id: str,
+    ) -> int | None: ...
+
+    def get_oldest_timeline_note_id(
+        self,
+        instance: str,
+        timeline: TimelineType,
+    ) -> str | None: ...
 
     def clear_timeline(
         self,
@@ -164,7 +191,31 @@ class NotificationStore(Protocol):
         notification: Notification,
     ) -> None: ...
 
-    def get_notifications(self, instance: str) -> list[Notification]: ...
+    def get_notifications(
+        self,
+        instance: str,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+        types: Collection[NotificationType] | None = None,
+    ) -> list[Notification]: ...
+
+    def get_notification_count(
+        self,
+        instance: str,
+        *,
+        types: Collection[NotificationType] | None = None,
+    ) -> int: ...
+
+    def get_notification_index(
+        self,
+        instance: str,
+        notification_id: str,
+        *,
+        types: Collection[NotificationType] | None = None,
+    ) -> int | None: ...
+
+    def get_oldest_notification_id(self, instance: str) -> str | None: ...
 
     def clear(self, instance: str | None = None) -> None: ...
 
@@ -211,10 +262,12 @@ class InMemoryNoteStore:
         key = (instance, timeline)
         existing = list(self._timelines.get(key, [])) if append else []
         seen = set(existing)
+        added_ids: list[str] = []
         for note in notes:
             if note.id and note.id not in seen:
                 existing.append(note.id)
                 seen.add(note.id)
+                added_ids.append(note.id)
 
         self._timelines[key] = existing
         self.events.emit(
@@ -222,6 +275,9 @@ class InMemoryNoteStore:
                 instance=instance,
                 timeline=timeline,
                 note_ids=tuple(existing),
+                operation="append" if append else "replace",
+                added_ids=tuple(added_ids),
+                total_count=len(existing),
             )
         )
         return list(existing)
@@ -236,13 +292,17 @@ class InMemoryNoteStore:
         self.upsert_note(note)
         key = (instance, timeline)
         ids = [nid for nid in self._timelines.get(key, []) if nid != note.id]
-        ids.insert(0, note.id)
+        if note.id:
+            ids.insert(0, note.id)
         self._timelines[key] = ids
         self.events.emit(
             TimelineUpdatedEvent(
                 instance=instance,
                 timeline=timeline,
                 note_ids=tuple(ids),
+                operation="prepend",
+                added_ids=(note.id,) if note.id else (),
+                total_count=len(ids),
             )
         )
 
@@ -250,14 +310,46 @@ class InMemoryNoteStore:
         self,
         instance: str,
         timeline: TimelineType,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[Note]:
         ids = self._timelines.get((instance, timeline), [])
+        start = max(0, offset)
+        sliced = ids[start:] if limit is None else ids[start : start + max(0, limit)]
         resolved: list[Note] = []
-        for nid in ids:
+        for nid in sliced:
             note = self.get_note(instance, nid)
             if note is not None:
                 resolved.append(note)
         return resolved
+
+    def get_timeline_count(
+        self,
+        instance: str,
+        timeline: TimelineType,
+    ) -> int:
+        return len(self._timelines.get((instance, timeline), ()))
+
+    def get_timeline_index(
+        self,
+        instance: str,
+        timeline: TimelineType,
+        note_id: str,
+    ) -> int | None:
+        ids = self._timelines.get((instance, timeline), ())
+        try:
+            return ids.index(note_id)
+        except ValueError:
+            return None
+
+    def get_oldest_timeline_note_id(
+        self,
+        instance: str,
+        timeline: TimelineType,
+    ) -> str | None:
+        ids = self._timelines.get((instance, timeline), ())
+        return ids[-1] if ids else None
 
     def clear_timeline(
         self,
@@ -267,7 +359,13 @@ class InMemoryNoteStore:
         if timeline is not None:
             self._timelines.pop((instance, timeline), None)
             self.events.emit(
-                TimelineUpdatedEvent(instance=instance, timeline=timeline, note_ids=())
+                TimelineUpdatedEvent(
+                    instance=instance,
+                    timeline=timeline,
+                    note_ids=(),
+                    operation="clear",
+                    total_count=0,
+                )
             )
             return
 
@@ -275,7 +373,13 @@ class InMemoryNoteStore:
         for tl in targets:
             self._timelines.pop((instance, tl), None)
             self.events.emit(
-                TimelineUpdatedEvent(instance=instance, timeline=tl, note_ids=())
+                TimelineUpdatedEvent(
+                    instance=instance,
+                    timeline=tl,
+                    note_ids=(),
+                    operation="clear",
+                    total_count=0,
+                )
             )
 
     def update_note_reactions(
@@ -341,7 +445,13 @@ class InMemoryNoteStore:
             self.events.emit(NotesDeletedEvent(instance=instance, note_ids=(note_id,)))
             for tl, ids_tuple in affected_tls:
                 self.events.emit(
-                    TimelineUpdatedEvent(instance=instance, timeline=tl, note_ids=ids_tuple)
+                    TimelineUpdatedEvent(
+                        instance=instance,
+                        timeline=tl,
+                        note_ids=ids_tuple,
+                        operation="delete",
+                        total_count=len(ids_tuple),
+                    )
                 )
         return removed
 
@@ -440,6 +550,7 @@ class InMemoryNotificationStore:
             embedded_notes = [n.note for n in copied if n.note is not None]
             if embedded_notes:
                 self._note_store.upsert_notes(embedded_notes)
+        added_ids: list[str] = []
         if append:
             existing = list(self._notifications.get(instance, ()))
             seen = {n.id for n in existing}
@@ -447,11 +558,25 @@ class InMemoryNotificationStore:
                 if item.id and item.id not in seen:
                     existing.append(item)
                     seen.add(item.id)
+                    added_ids.append(item.id)
             merged = existing
         else:
-            merged = copied
+            seen_replace: set[str] = set()
+            merged = []
+            for item in copied:
+                if item.id and item.id not in seen_replace:
+                    merged.append(item)
+                    seen_replace.add(item.id)
+                    added_ids.append(item.id)
         self._notifications[instance] = merged
-        self.events.emit(NotificationsUpdatedEvent(instance=instance, count=len(merged)))
+        self.events.emit(
+            NotificationsUpdatedEvent(
+                instance=instance,
+                count=len(merged),
+                operation="append" if append else "replace",
+                added_ids=tuple(added_ids),
+            )
+        )
 
     def prepend_notification(
         self,
@@ -463,16 +588,36 @@ class InMemoryNotificationStore:
         existing = [
             item for item in self._notifications.get(instance, ()) if item.id != notification.id
         ]
-        existing.insert(0, notification)
+        if notification.id:
+            existing.insert(0, notification)
         self._notifications[instance] = existing
-        self.events.emit(NotificationsUpdatedEvent(instance=instance, count=len(existing)))
+        self.events.emit(
+            NotificationsUpdatedEvent(
+                instance=instance,
+                count=len(existing),
+                operation="prepend",
+                added_ids=(notification.id,) if notification.id else (),
+            )
+        )
 
-    def get_notifications(self, instance: str) -> list[Notification]:
+    def get_notifications(
+        self,
+        instance: str,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+        types: Collection[NotificationType] | None = None,
+    ) -> list[Notification]:
         items = self._notifications.get(instance, ())
+        if types is not None:
+            allowed = set(types)
+            items = [item for item in items if item.type in allowed]
+        start = max(0, offset)
+        sliced = list(items[start:]) if limit is None else list(items[start : start + max(0, limit)])
         if self._note_store is None:
-            return list(items)
+            return sliced
         resolved: list[Notification] = []
-        for item in items:
+        for item in sliced:
             if item.note is not None:
                 latest = self._note_store.get_note(instance, item.note.id)
                 if latest is not None and latest is not item.note:
@@ -480,12 +625,50 @@ class InMemoryNotificationStore:
             resolved.append(item)
         return resolved
 
+    def get_notification_count(
+        self,
+        instance: str,
+        *,
+        types: Collection[NotificationType] | None = None,
+    ) -> int:
+        items = self._notifications.get(instance, ())
+        if types is None:
+            return len(items)
+        allowed = set(types)
+        return sum(1 for item in items if item.type in allowed)
+
+    def get_notification_index(
+        self,
+        instance: str,
+        notification_id: str,
+        *,
+        types: Collection[NotificationType] | None = None,
+    ) -> int | None:
+        items = self._notifications.get(instance, ())
+        allowed = set(types) if types is not None else None
+        idx = 0
+        for item in items:
+            if allowed is not None and item.type not in allowed:
+                continue
+            if item.id == notification_id:
+                return idx
+            idx += 1
+        return None
+
+    def get_oldest_notification_id(self, instance: str) -> str | None:
+        items = self._notifications.get(instance, ())
+        return items[-1].id if items else None
+
     def clear(self, instance: str | None = None) -> None:
         if instance is None:
             instances = list(self._notifications)
             self._notifications.clear()
             for inst in instances:
-                self.events.emit(NotificationsUpdatedEvent(instance=inst, count=0))
+                self.events.emit(
+                    NotificationsUpdatedEvent(instance=inst, count=0, operation="clear")
+                )
         else:
             self._notifications.pop(instance, None)
-            self.events.emit(NotificationsUpdatedEvent(instance=instance, count=0))
+            self.events.emit(
+                NotificationsUpdatedEvent(instance=instance, count=0, operation="clear")
+            )

@@ -451,7 +451,11 @@ class AppModel:
             notes,
             append=until_id is not None,
         )
-        return self.note_store.get_timeline_notes(self._current_instance, timeline)
+        return [
+            self.note_store.get_note(self._current_instance, n.id) or n
+            for n in notes
+            if n.id
+        ]
 
     async def fetch_note(self, note_id: str) -> Note:
         note = await self.api.get_note(
@@ -622,7 +626,7 @@ class AppModel:
             items,
             append=until_id is not None,
         )
-        return self.notification_store.get_notifications(self._current_instance)
+        return list(items)
 
     def add_reaction_to_deck(self, reaction: str) -> list[str]:
         account = self.current_account

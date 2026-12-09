@@ -70,6 +70,7 @@
   "timeline.stream.connecting": "◌Connecting",
   "timeline.stream.error": "⚠Offline",
   "timeline.stream.disconnected": "",
+  "timeline.history_window_badge": "⏪History",
   "timeline.status_bar": "[{tl}] {instance} | {account} | {count} notes{stream}{loading}",
   "create_note.title": "Compose Note",
   "create_note.text_label": "Note text",

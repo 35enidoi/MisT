@@ -62,26 +62,31 @@ class NotificationViewItem:
 
 
 DEFAULT_NOTIFICATION_AUTO_LOAD_THRESHOLD = 5
+DEFAULT_MAX_VISIBLE_NOTIFICATIONS = 100
+DEFAULT_NOTIFICATION_SLIDE_STEP = 50
 
 
 class NotificationViewModel(BaseViewModel):
-    """Manages notification list, category filtering, selection, pagination, and note actions."""
+    """Manages notification list, category filtering, bounded DB window, and note actions."""
 
     def __init__(
         self,
         model: AppModel,
         *,
         auto_load_threshold: int = DEFAULT_NOTIFICATION_AUTO_LOAD_THRESHOLD,
+        max_visible_notifications: int = DEFAULT_MAX_VISIBLE_NOTIFICATIONS,
     ) -> None:
         super().__init__()
         self._model = model
         self._auto_load_threshold = max(0, auto_load_threshold)
+        self._max_visible_notifications = max(1, max_visible_notifications)
         self._enabled_types: set[NotificationType] = set(NotificationType)
         self._items: list[NotificationViewItem] = []
         self._selected_id: str | None = None
         self._follow_latest: bool = False
         self._is_loading: bool = False
-        self._has_more: bool = True
+        self._has_more_api: bool = True
+        self._window_offset: int = 0
         self._failed_auto_load_until_id: str | None = None
 
         self._track_subscription(
@@ -104,8 +109,31 @@ class NotificationViewModel(BaseViewModel):
         return self._is_loading
 
     @property
+    def max_visible_notifications(self) -> int:
+        return self._max_visible_notifications
+
+    @property
+    def window_offset(self) -> int:
+        return self._window_offset
+
+    @property
+    def has_newer_in_store(self) -> bool:
+        return self._window_offset > 0
+
+    @property
+    def total_filtered_count(self) -> int:
+        return self._model.notification_store.get_notification_count(
+            self._model.current_instance,
+            types=self._enabled_types,
+        )
+
+    @property
+    def has_older_in_store(self) -> bool:
+        return self._window_offset + len(self._items) < self.total_filtered_count
+
+    @property
     def has_more(self) -> bool:
-        return self._has_more
+        return self._has_more_api or self.has_older_in_store
 
     @property
     def auto_load_threshold(self) -> int:
@@ -128,6 +156,16 @@ class NotificationViewModel(BaseViewModel):
         return self._follow_latest
 
     def set_follow_latest(self, enabled: bool) -> None:
+        if enabled and self._window_offset > 0:
+            self._window_offset = 0
+            was_enabled = self._follow_latest
+            self._follow_latest = True
+            self._rebuild_items()
+            if not was_enabled:
+                self._notify_state_changed("follow_latest")
+            self._notify_state_changed("notifications")
+            return
+
         selection_changed = False
         if enabled and self._items and self._selected_id != self._items[0].id:
             self._selected_id = self._items[0].id
@@ -171,10 +209,9 @@ class NotificationViewModel(BaseViewModel):
         return selected.note.note_id
 
     def _oldest_raw_id(self) -> str | None:
-        raw = self._model.notification_store.get_notifications(
+        return self._model.notification_store.get_oldest_notification_id(
             self._model.current_instance
         )
-        return raw[-1].id if raw else None
 
     def should_auto_load_more(self) -> bool:
         """Return True when selection is near the tail and older notifications should load."""
@@ -188,11 +225,36 @@ class NotificationViewModel(BaseViewModel):
 
     def can_auto_load_more_from_scroll(self) -> bool:
         """Return True when scrolling near the bottom can safely trigger load_more."""
-        if self._is_loading or not self._has_more or not self._model.is_logged_in:
+        if self._is_loading or not self._model.is_logged_in:
+            return False
+        if self.has_older_in_store:
+            return True
+        if not self._has_more_api:
             return False
         oldest_id = self._oldest_raw_id()
         if oldest_id is None or oldest_id == self._failed_auto_load_until_id:
             return False
+        return True
+
+    def should_auto_load_newer(self) -> bool:
+        """Return True when viewing past notifications and selection nears the top."""
+        if not self.can_auto_load_newer_from_scroll():
+            return False
+        idx = self.selected_index
+        return idx is not None and idx <= self._auto_load_threshold
+
+    def can_auto_load_newer_from_scroll(self) -> bool:
+        return (not self._is_loading) and self._window_offset > 0 and bool(self._items)
+
+    def load_newer(self, *, step: int = DEFAULT_NOTIFICATION_SLIDE_STEP) -> bool:
+        """Slide the notification window upward toward newer stored items without API I/O."""
+        if self._is_loading or self._window_offset <= 0:
+            return False
+        max_slide = max(1, self._max_visible_notifications - 1)
+        actual_step = min(max(1, step), max_slide, self._window_offset)
+        self._window_offset = max(0, self._window_offset - actual_step)
+        self._rebuild_items()
+        self._notify_state_changed("notifications")
         return True
 
     async def refresh(self, *, limit: int = 50) -> bool:
@@ -200,7 +262,8 @@ class NotificationViewModel(BaseViewModel):
             self._notify_error(ErrorCode.AUTH_REQUIRED)
             return False
 
-        self._has_more = True
+        self._window_offset = 0
+        self._has_more_api = True
         self._failed_auto_load_until_id = None
         self._is_loading = True
         self._notify_state_changed("loading")
@@ -221,24 +284,36 @@ class NotificationViewModel(BaseViewModel):
             self._notify_error(ErrorCode.AUTH_REQUIRED)
             return False
 
-        raw_before = self._model.notification_store.get_notifications(
+        filtered_total = self.total_filtered_count
+        remaining_in_store = filtered_total - (self._window_offset + len(self._items))
+        if remaining_in_store > 0:
+            max_slide = max(1, self._max_visible_notifications - 1)
+            step = min(max(1, limit), max_slide, remaining_in_store)
+            self._window_offset += step
+            self._rebuild_items()
+            self._notify_state_changed("notifications")
+            return True
+
+        raw_before_count = self._model.notification_store.get_notification_count(
             self._model.current_instance
         )
-        if not raw_before:
+        oldest_id = self._oldest_raw_id()
+        if raw_before_count == 0 or oldest_id is None:
             return await self.refresh(limit=limit)
 
-        oldest_id = raw_before[-1].id
-        before_count = len(raw_before)
         self._is_loading = True
         self._notify_state_changed("loading")
         try:
-            after = await self._model.fetch_notifications(
+            await self._model.fetch_notifications(
                 limit=limit,
                 until_id=oldest_id,
             )
             self._failed_auto_load_until_id = None
-            if len(after) <= before_count:
-                self._has_more = False
+            raw_after_count = self._model.notification_store.get_notification_count(
+                self._model.current_instance
+            )
+            if raw_after_count <= raw_before_count:
+                self._has_more_api = False
             return True
         except MistError as exc:
             self._failed_auto_load_until_id = oldest_id
@@ -253,11 +328,13 @@ class NotificationViewModel(BaseViewModel):
             self._enabled_types.remove(notif_type)
         else:
             self._enabled_types.add(notif_type)
+        self._window_offset = 0
         self._rebuild_items()
         self._notify_state_changed("filter")
 
     def enable_all_filters(self) -> None:
         self._enabled_types = set(NotificationType)
+        self._window_offset = 0
         self._rebuild_items()
         self._notify_state_changed("filter")
 
@@ -322,10 +399,17 @@ class NotificationViewModel(BaseViewModel):
             return False
 
     def _rebuild_items(self) -> None:
-        raw = self._model.notification_store.get_notifications(
-            self._model.current_instance
+        if self._window_offset > 0:
+            total = self.total_filtered_count
+            max_offset = max(0, total - self._max_visible_notifications)
+            if self._window_offset > max_offset:
+                self._window_offset = max_offset
+        filtered = self._model.notification_store.get_notifications(
+            self._model.current_instance,
+            limit=self._max_visible_notifications,
+            offset=self._window_offset,
+            types=self._enabled_types,
         )
-        filtered = [n for n in raw if n.type in self._enabled_types]
         self._items = [NotificationViewItem.from_notification(n) for n in filtered]
         if not self._items:
             self._selected_id = None
@@ -338,10 +422,40 @@ class NotificationViewModel(BaseViewModel):
 
     def _on_store_event(self, event: StoreEvent) -> None:
         if isinstance(event, NotificationsUpdatedEvent):
-            if event.instance == self._model.current_instance:
+            if event.instance != self._model.current_instance:
+                return
+            if event.operation == "prepend" and self._window_offset > 0 and self._items:
+                # Keep past notification window pinned; do not fetch latest items.
+                new_offset = self._model.notification_store.get_notification_index(
+                    event.instance,
+                    self._items[0].id,
+                    types=self._enabled_types,
+                )
+                if new_offset is not None:
+                    self._window_offset = new_offset
+                    return
+                self._window_offset = 0
                 self._rebuild_items()
-                scope = "notifications" if self._is_loading else "notifications_stream"
-                self._notify_state_changed(scope)
+                self._notify_state_changed("notifications_stream")
+                return
+
+            if event.operation == "append":
+                if not event.added_ids:
+                    return
+                total = self.total_filtered_count
+                needed_offset = max(0, total - self._max_visible_notifications)
+                max_advance = self._window_offset + max(1, self._max_visible_notifications - 1)
+                self._window_offset = min(needed_offset, max_advance)
+                self._rebuild_items()
+                self._notify_state_changed("notifications")
+                return
+
+            if event.operation in ("replace", "clear"):
+                self._window_offset = 0
+
+            self._rebuild_items()
+            scope = "notifications" if self._is_loading else "notifications_stream"
+            self._notify_state_changed(scope)
         elif isinstance(event, NotesUpsertedEvent):
             if event.instance != self._model.current_instance or not self._items:
                 return
@@ -374,7 +488,8 @@ class NotificationViewModel(BaseViewModel):
 
     def _on_session_event(self, _event: SessionChangedEvent) -> None:
         self._selected_id = None
-        self._has_more = True
+        self._window_offset = 0
+        self._has_more_api = True
         self._failed_auto_load_until_id = None
         self._rebuild_items()
         self._notify_state_changed("session")
