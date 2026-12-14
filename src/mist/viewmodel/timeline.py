@@ -575,7 +575,26 @@ class TimelineViewModel(BaseViewModel):
                     return
                 new_id_set = {item.note_id for item in new_items}
                 merged = new_items + [item for item in self._items if item.note_id not in new_id_set]
-                self._items = merged[: self._max_visible_notes]
+                trimmed = merged[: self._max_visible_notes]
+                # Never silently evict the user's selected note off the bottom of the window
+                # when follow_latest is OFF; freeze the window at its new DB offset instead.
+                if (
+                    not self._follow_latest
+                    and self._selected_note_id is not None
+                    and len(merged) > self._max_visible_notes
+                    and any(item.note_id == self._selected_note_id for item in self._items)
+                    and not any(item.note_id == self._selected_note_id for item in trimmed)
+                ):
+                    new_offset = self._model.note_store.get_timeline_index(
+                        event.instance,
+                        event.timeline,
+                        self._items[0].note_id,
+                    )
+                    if new_offset is not None and new_offset > 0:
+                        self._window_offset = new_offset
+                        self._notify_state_changed("window")
+                        return
+                self._items = trimmed
                 self._apply_selection_invariant()
                 self._sync_captured_notes()
                 scope = "timeline" if self._is_loading else "timeline_stream"

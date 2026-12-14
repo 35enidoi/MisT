@@ -16,6 +16,123 @@ from mist.view.tui.css import NOTE_LIST_ITEM_CSS
 from mist.viewmodel.timeline import NoteViewItem
 
 _TItem = TypeVar("_TItem")
+_ScrollAnchor = tuple[ListItem, float]
+
+
+class ScrollNotifyListView(ListView):
+    """ListView with near-edge scroll callbacks, silent scroll, and non-jumping index sync."""
+
+    def __init__(
+        self,
+        *,
+        on_near_bottom: Callable[[], None],
+        on_near_top: Callable[[], None] | None = None,
+        id: str | None = None,
+    ) -> None:
+        super().__init__(id=id)
+        self._on_near_bottom = on_near_bottom
+        self._on_near_top = on_near_top
+        self._suppress_index_scroll = False
+        self._suppress_scroll_callbacks = False
+
+    def watch_index(self, old_index: int | None, new_index: int | None) -> None:
+        if not self._suppress_index_scroll:
+            super().watch_index(old_index, new_index)
+            return
+        # Update highlight and index state without forcing scroll_to_widget.
+        if self._is_valid_index(old_index):
+            old_child = self._nodes[old_index]
+            if isinstance(old_child, ListItem):
+                old_child.highlighted = False
+        if (
+            new_index is not None
+            and self._is_valid_index(new_index)
+            and not self._nodes[new_index].disabled
+        ):
+            new_child = self._nodes[new_index]
+            if isinstance(new_child, ListItem):
+                new_child.highlighted = True
+            self.post_message(self.Highlighted(self, new_child))
+        else:
+            self.post_message(self.Highlighted(self, None))
+
+    def set_index_without_scroll(self, new_index: int | None) -> None:
+        """Update `self.index` silently without auto-scrolling the viewport."""
+        prev = self._suppress_index_scroll
+        self._suppress_index_scroll = True
+        try:
+            self.index = new_index
+        finally:
+            self._suppress_index_scroll = prev
+
+    def scroll_to_silent(self, y: float) -> None:
+        """Set vertical scroll position immediately without triggering edge-scroll callbacks."""
+        prev = self._suppress_scroll_callbacks
+        self._suppress_scroll_callbacks = True
+        try:
+            self.scroll_to(y=max(0.0, y), animate=False, immediate=True, force=True)
+        finally:
+            self._suppress_scroll_callbacks = prev
+
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        super().watch_scroll_y(old_value, new_value)
+        if self._suppress_scroll_callbacks:
+            return
+        if new_value > old_value and self.max_scroll_y > 0:
+            if self.max_scroll_y - new_value <= 6:
+                self._on_near_bottom()
+        elif new_value < old_value and self._on_near_top is not None:
+            if new_value <= 6:
+                self._on_near_top()
+
+
+def _capture_scroll_anchor(
+    list_view: ListView,
+    surviving_widgets: Sequence[object],
+    *,
+    preferred_index: int | None = None,
+) -> _ScrollAnchor | None:
+    """Capture a visible surviving ListItem and its screen-relative Y offset before DOM edits."""
+    if not surviving_widgets or list_view.virtual_size.height <= 0:
+        return None
+    scroll_y = float(list_view.scroll_y)
+    viewport_h = float(list_view.scrollable_content_region.height)
+    view_bottom = scroll_y + viewport_h if viewport_h > 0 else scroll_y + 1.0
+
+    # Prefer the currently highlighted widget if it is both surviving and visible on screen.
+    all_children = list(list_view.children)
+    if preferred_index is not None and 0 <= preferred_index < len(all_children):
+        preferred = all_children[preferred_index]
+        if isinstance(preferred, ListItem) and preferred in surviving_widgets:
+            vr = preferred.virtual_region
+            if vr.height > 0 and vr.bottom > scroll_y and vr.y < view_bottom:
+                return (preferred, float(vr.y) - scroll_y)
+
+    # Otherwise anchor to the first surviving widget currently visible in the viewport.
+    for widget in surviving_widgets:
+        if not isinstance(widget, ListItem):
+            continue
+        vr = widget.virtual_region
+        if vr.height > 0 and vr.bottom > scroll_y:
+            return (widget, float(vr.y) - scroll_y)
+    return None
+
+
+def _restore_scroll_anchor(list_view: ListView, anchor: _ScrollAnchor | None) -> None:
+    """Re-layout synchronously inside batch_update and restore exact screen-relative Y."""
+    if anchor is None or not list_view.is_attached:
+        return
+    widget, desired_screen_y = anchor
+    if not widget.is_attached or widget.parent is not list_view:
+        return
+    screen = list_view.screen
+    if hasattr(screen, "_refresh_layout"):
+        screen._refresh_layout()
+    target_y = max(0.0, float(widget.virtual_region.y) - desired_screen_y)
+    if isinstance(list_view, ScrollNotifyListView):
+        list_view.scroll_to_silent(target_y)
+    else:
+        list_view.scroll_to(y=target_y, animate=False, immediate=True, force=True)
 
 
 def apply_list_selection(
@@ -23,11 +140,17 @@ def apply_list_selection(
     selected_index: int | None,
     *,
     ensure_visible: bool = False,
+    scroll_to_selection: bool = False,
 ) -> None:
-    """Sync ListView highlight & index without emitting user Highlighted events."""
+    """Sync ListView highlight & index without emitting user Highlighted events.
+
+    When `scroll_to_selection` and `ensure_visible` are both False, updates the
+    index silently without forcing the viewport to jump back to an off-screen item.
+    """
     children = list(list_view.children)
     if selected_index is None or not (0 <= selected_index < len(children)):
         return
+    should_scroll = scroll_to_selection or ensure_visible
     with list_view.prevent(ListView.Highlighted):
         for i, child in enumerate(children):
             if isinstance(child, ListItem):
@@ -35,8 +158,11 @@ def apply_list_selection(
                 if child.highlighted != want:
                     child.highlighted = want
         if list_view.index != selected_index:
-            list_view.index = selected_index
-        elif ensure_visible:
+            if not should_scroll and isinstance(list_view, ScrollNotifyListView):
+                list_view.set_index_without_scroll(selected_index)
+            else:
+                list_view.index = selected_index
+        elif should_scroll:
             target_widget = children[selected_index]
             if target_widget.region:
                 list_view.scroll_to_widget(target_widget, animate=False)
@@ -57,11 +183,13 @@ async def sync_list_view_incremental(
     make_widget: Callable[[_TItem], ListItem],
     selected_index: int | None,
     force_refresh_text: bool = False,
+    follow_latest: bool = False,
 ) -> tuple[tuple[str, Hashable], ...]:
     """Patch a Textual ListView incrementally to eliminate full-list clear flicker.
 
-    Handles in-place updates, head prepends, tail appends, subsequence deletions,
-    and sliding-window refreshes without clearing unchanged DOM nodes.
+    Preserves the viewport's exact scroll anchor whenever `follow_latest` is False
+    so incoming notes never push the selected note downward or yank the user back
+    to an off-screen selection.
     """
     if not list_view.is_attached:
         return prev_signatures
@@ -70,6 +198,7 @@ async def sync_list_view_incremental(
     old_ids = [sig[0] for sig in prev_signatures]
     new_ids = [sig[0] for sig in new_signatures]
     dom_aligned = len(children) == len(old_ids)
+    prev_index = list_view.index
 
     # Case 1: Empty target list
     if not items:
@@ -85,7 +214,7 @@ async def sync_list_view_incremental(
                 for i, child in enumerate(children):
                     if force_refresh_text or new_signatures[i] != prev_signatures[i]:
                         child.update_item(items[i])  # type: ignore[attr-defined]
-        apply_list_selection(list_view, selected_index, ensure_visible=False)
+        apply_list_selection(list_view, selected_index, scroll_to_selection=False)
         return new_signatures
 
     # Case 3: Head prepend (e.g. live streaming arrivals at index 0)
@@ -97,6 +226,11 @@ async def sync_list_view_incremental(
     ):
         k = len(new_ids) - len(old_ids)
         new_widgets = [make_widget(item) for item in items[:k]]
+        anchor = (
+            None
+            if follow_latest
+            else _capture_scroll_anchor(list_view, children, preferred_index=prev_index)
+        )
         with list_view.app.batch_update(), list_view.prevent(ListView.Highlighted):
             for j, child in enumerate(children):
                 if force_refresh_text or new_signatures[k + j] != prev_signatures[j]:
@@ -104,7 +238,18 @@ async def sync_list_view_incremental(
             await list_view.insert(0, new_widgets)
             if not list_view.is_attached:
                 return prev_signatures
-            apply_list_selection(list_view, selected_index, ensure_visible=(selected_index == 0))
+            apply_list_selection(
+                list_view,
+                selected_index,
+                scroll_to_selection=follow_latest,
+            )
+            if follow_latest:
+                if isinstance(list_view, ScrollNotifyListView):
+                    list_view.scroll_to_silent(0.0)
+                else:
+                    list_view.scroll_to(y=0.0, animate=False, immediate=True)
+            else:
+                _restore_scroll_anchor(list_view, anchor)
         return new_signatures
 
     # Case 4: Tail append (e.g. infinite scroll / load_more)
@@ -123,7 +268,7 @@ async def sync_list_view_incremental(
             await list_view.extend(tail_widgets)
             if not list_view.is_attached:
                 return prev_signatures
-            apply_list_selection(list_view, selected_index, ensure_visible=False)
+            apply_list_selection(list_view, selected_index, scroll_to_selection=False)
         return new_signatures
 
     # Case 5: Ordered subsequence deletion (e.g. streaming note deletion or filter narrowing)
@@ -138,14 +283,34 @@ async def sync_list_view_incremental(
             else:
                 removed_indices.append(i)
         if j == len(new_ids):
+            surviving = [children[old_i] for old_i, _ in kept_pairs]
+            anchor = (
+                None
+                if follow_latest
+                else _capture_scroll_anchor(list_view, surviving, preferred_index=prev_index)
+            )
             with list_view.app.batch_update(), list_view.prevent(ListView.Highlighted):
                 for old_i, new_j in kept_pairs:
                     if force_refresh_text or new_signatures[new_j] != prev_signatures[old_i]:
                         children[old_i].update_item(items[new_j])  # type: ignore[attr-defined]
-                await list_view.remove_items(removed_indices)
+                if isinstance(list_view, ScrollNotifyListView):
+                    prev_sup = list_view._suppress_index_scroll
+                    list_view._suppress_index_scroll = True
+                    try:
+                        await list_view.remove_items(removed_indices)
+                    finally:
+                        list_view._suppress_index_scroll = prev_sup
+                else:
+                    await list_view.remove_items(removed_indices)
                 if not list_view.is_attached:
                     return prev_signatures
-                apply_list_selection(list_view, selected_index, ensure_visible=False)
+                apply_list_selection(
+                    list_view,
+                    selected_index,
+                    scroll_to_selection=follow_latest,
+                )
+                if not follow_latest:
+                    _restore_scroll_anchor(list_view, anchor)
             return new_signatures
 
     # Case 6a: Upward sliding window (head prepend + tail trim, e.g. streaming at 100-item cap / load_newer)
@@ -155,18 +320,43 @@ async def sync_list_view_incremental(
         if 0 < head_add < len(new_ids) and overlap_len <= len(old_ids) and new_ids[head_add:] == old_ids[:overlap_len]:
             tail_drop_indices = list(range(overlap_len, len(old_ids)))
             new_widgets = [make_widget(item) for item in items[:head_add]]
+            surviving = children[:overlap_len]
+            anchor = (
+                None
+                if follow_latest
+                else _capture_scroll_anchor(list_view, surviving, preferred_index=prev_index)
+            )
             with list_view.app.batch_update(), list_view.prevent(ListView.Highlighted):
                 for idx in range(overlap_len):
                     if force_refresh_text or new_signatures[head_add + idx] != prev_signatures[idx]:
                         children[idx].update_item(items[head_add + idx])  # type: ignore[attr-defined]
                 if tail_drop_indices:
-                    await list_view.remove_items(tail_drop_indices)
+                    if isinstance(list_view, ScrollNotifyListView):
+                        prev_sup = list_view._suppress_index_scroll
+                        list_view._suppress_index_scroll = True
+                        try:
+                            await list_view.remove_items(tail_drop_indices)
+                        finally:
+                            list_view._suppress_index_scroll = prev_sup
+                    else:
+                        await list_view.remove_items(tail_drop_indices)
                     if not list_view.is_attached:
                         return prev_signatures
                 await list_view.insert(0, new_widgets)
                 if not list_view.is_attached:
                     return prev_signatures
-                apply_list_selection(list_view, selected_index, ensure_visible=(selected_index == 0))
+                apply_list_selection(
+                    list_view,
+                    selected_index,
+                    scroll_to_selection=follow_latest,
+                )
+                if follow_latest:
+                    if isinstance(list_view, ScrollNotifyListView):
+                        list_view.scroll_to_silent(0.0)
+                    else:
+                        list_view.scroll_to(y=0.0, animate=False, immediate=True)
+                else:
+                    _restore_scroll_anchor(list_view, anchor)
             return new_signatures
 
     # Case 6b: Downward sliding window (head trim + tail append, e.g. load_more past 100-item cap)
@@ -176,18 +366,33 @@ async def sync_list_view_incremental(
         if 0 < head_drop < len(old_ids) and overlap_len <= len(new_ids) and old_ids[head_drop:] == new_ids[:overlap_len]:
             head_drop_indices = list(range(head_drop))
             tail_widgets = [make_widget(item) for item in items[overlap_len:]]
+            surviving = children[head_drop:]
+            anchor = _capture_scroll_anchor(list_view, surviving, preferred_index=prev_index)
             with list_view.app.batch_update(), list_view.prevent(ListView.Highlighted):
                 for idx in range(overlap_len):
                     if force_refresh_text or new_signatures[idx] != prev_signatures[head_drop + idx]:
                         children[head_drop + idx].update_item(items[idx])  # type: ignore[attr-defined]
-                await list_view.remove_items(head_drop_indices)
+                if isinstance(list_view, ScrollNotifyListView):
+                    prev_sup = list_view._suppress_index_scroll
+                    list_view._suppress_index_scroll = True
+                    try:
+                        await list_view.remove_items(head_drop_indices)
+                    finally:
+                        list_view._suppress_index_scroll = prev_sup
+                else:
+                    await list_view.remove_items(head_drop_indices)
                 if not list_view.is_attached:
                     return prev_signatures
                 if tail_widgets:
                     await list_view.extend(tail_widgets)
                     if not list_view.is_attached:
                         return prev_signatures
-                apply_list_selection(list_view, selected_index, ensure_visible=True)
+                apply_list_selection(
+                    list_view,
+                    selected_index,
+                    scroll_to_selection=(anchor is None),
+                )
+                _restore_scroll_anchor(list_view, anchor)
             return new_signatures
 
     # Case 7: Full replacement fallback (initial load, timeline/account switch, disjoint reorder)
@@ -199,32 +404,8 @@ async def sync_list_view_incremental(
         await list_view.extend([make_widget(item) for item in items])
         if not list_view.is_attached:
             return prev_signatures
-        apply_list_selection(list_view, selected_index, ensure_visible=True)
+        apply_list_selection(list_view, selected_index, scroll_to_selection=True)
     return new_signatures
-
-
-class ScrollNotifyListView(ListView):
-    """ListView that notifies its owner when scrolled near the bottom or top."""
-
-    def __init__(
-        self,
-        *,
-        on_near_bottom: Callable[[], None],
-        on_near_top: Callable[[], None] | None = None,
-        id: str | None = None,
-    ) -> None:
-        super().__init__(id=id)
-        self._on_near_bottom = on_near_bottom
-        self._on_near_top = on_near_top
-
-    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
-        super().watch_scroll_y(old_value, new_value)
-        if new_value > old_value and self.max_scroll_y > 0:
-            if self.max_scroll_y - new_value <= 6:
-                self._on_near_bottom()
-        elif new_value < old_value and self._on_near_top is not None:
-            if new_value <= 6:
-                self._on_near_top()
 
 _VISIBILITY_STYLES: dict[Visibility, str] = {
     Visibility.HOME: "bold cyan",

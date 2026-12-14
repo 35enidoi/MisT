@@ -238,10 +238,10 @@ class NotificationScreen(Screen[None]):
     def _on_vm_event(self, event: ViewModelEvent) -> None:
         if isinstance(event, StateChangedEvent):
             if event.scope == "selection":
-                self._sync_selection_only()
+                self._sync_selection_only(scroll_to_selection=True)
             elif event.scope == "follow_latest":
                 self._render_follow_latest_button()
-                self._sync_selection_only(ensure_visible=self._vm.follow_latest)
+                self._sync_selection_only(scroll_to_selection=self._vm.follow_latest)
             elif event.scope in ("notifications_stream", "items"):
                 self._schedule_list_rebuild(stream_burst=True)
             elif event.scope == "filter":
@@ -344,6 +344,7 @@ class NotificationScreen(Screen[None]):
                 make_widget=lambda item: _NotificationListItem(item, self._translator),
                 selected_index=self._vm.selected_index,
                 force_refresh_text=force,
+                follow_latest=self._vm.follow_latest,
             )
         finally:
             self._syncing_list = False
@@ -356,14 +357,14 @@ class NotificationScreen(Screen[None]):
             self._initial_focus_done = True
             list_view.focus()
 
-    def _sync_selection_only(self, *, ensure_visible: bool = False) -> None:
+    def _sync_selection_only(self, *, scroll_to_selection: bool = False) -> None:
         list_view = self.query_one("#ntf-list", ListView)
         self._syncing_list = True
         try:
             apply_list_selection(
                 list_view,
                 self._vm.selected_index,
-                ensure_visible=ensure_visible,
+                scroll_to_selection=scroll_to_selection,
             )
         finally:
             self._syncing_list = False

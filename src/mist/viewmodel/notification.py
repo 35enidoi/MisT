@@ -424,20 +424,38 @@ class NotificationViewModel(BaseViewModel):
         if isinstance(event, NotificationsUpdatedEvent):
             if event.instance != self._model.current_instance:
                 return
-            if event.operation == "prepend" and self._window_offset > 0 and self._items:
-                # Keep past notification window pinned; do not fetch latest items.
-                new_offset = self._model.notification_store.get_notification_index(
-                    event.instance,
-                    self._items[0].id,
-                    types=self._enabled_types,
-                )
-                if new_offset is not None:
-                    self._window_offset = new_offset
+            if event.operation == "prepend" and self._items:
+                if self._window_offset > 0:
+                    # Keep past notification window pinned; do not fetch latest items.
+                    new_offset = self._model.notification_store.get_notification_index(
+                        event.instance,
+                        self._items[0].id,
+                        types=self._enabled_types,
+                    )
+                    if new_offset is not None:
+                        self._window_offset = new_offset
+                        return
+                    self._window_offset = 0
+                    self._rebuild_items()
+                    self._notify_state_changed("notifications_stream")
                     return
-                self._window_offset = 0
-                self._rebuild_items()
-                self._notify_state_changed("notifications_stream")
-                return
+                if not self._follow_latest and self._selected_id is not None:
+                    # Protect the user's selected notification from being pushed off the
+                    # bottom of the 100-item window.
+                    sel_idx = self._model.notification_store.get_notification_index(
+                        event.instance,
+                        self._selected_id,
+                        types=self._enabled_types,
+                    )
+                    if sel_idx is not None and sel_idx >= self._max_visible_notifications:
+                        new_offset = self._model.notification_store.get_notification_index(
+                            event.instance,
+                            self._items[0].id,
+                            types=self._enabled_types,
+                        )
+                        if new_offset is not None and new_offset > 0:
+                            self._window_offset = new_offset
+                            return
 
             if event.operation == "append":
                 if not event.added_ids:

@@ -327,3 +327,120 @@ async def test_tui_listview_stays_bounded_at_100_and_slides_incrementally(tmp_pa
         assert note_list.children[50] is widget_n050
         status_text_back = str(app.screen.query_one("#tl-status", Static).render())
         assert "⏪過去閲覧" not in status_text_back
+
+
+async def test_selected_note_and_viewport_stay_anchored_on_streaming_prepend(
+    tmp_path: Path,
+) -> None:
+    """Streaming prepends must keep selected note's screen position fixed and never
+    yank the viewport back to an off-screen selected note."""
+    page1 = [_make_note_dict(f"n{i:03d}", f"note body {i}") for i in range(40)]
+    cfg = ConfigRepository(tmp_path)
+    api = _paginated_api({None: page1})
+    model = AppModel(config=cfg, api=api)
+    app = MistTuiApp(model=model, auto_load_timeline=False)
+
+    async with app.run_test(size=(120, 32)) as pilot:
+        await pilot.pause()
+        assert await app.timeline_vm.refresh(limit=40) is True
+        await pilot.pause()
+        await pilot.pause()
+
+        note_list = app.screen.query_one("#note-list", ListView)
+        assert len(note_list.children) == 40
+
+        # 1) Select n002 (visible on screen) and record its exact screen-relative Y
+        app.timeline_vm.select_note("n002")
+        await pilot.pause()
+        w_n002 = note_list.children[2]
+        screen_y_before = float(w_n002.virtual_region.y) - float(note_list.scroll_y)
+
+        # Prepend 5 new streaming notes while follow_latest is OFF
+        for i in range(5):
+            model.note_store.prepend_timeline_note(
+                "misskey.io",
+                TimelineType.LOCAL,
+                _make_note(f"live_a_{i}", f"live arrival {i}"),
+            )
+        await pilot.pause(0.15)
+        await pilot.pause()
+
+        assert app.timeline_vm.selected_note_id == "n002"
+        assert note_list.index == 7
+        assert note_list.children[7] is w_n002
+        screen_y_after = float(w_n002.virtual_region.y) - float(note_list.scroll_y)
+        assert screen_y_after == screen_y_before
+
+        # 2) Scroll far down so selected n002 is OFF-SCREEN above, viewing around n025
+        w_n025 = note_list.children[30]  # 5 live + 25
+        target_scroll = float(w_n025.virtual_region.y)
+        note_list.scroll_to(y=target_scroll, animate=False, immediate=True, force=True)
+        await pilot.pause()
+        n025_screen_y_before = float(w_n025.virtual_region.y) - float(note_list.scroll_y)
+        assert float(note_list.scroll_y) > float(w_n002.virtual_region.bottom)
+
+        # Prepend 4 more streaming notes: viewport MUST stay on n025 and NOT jump back to n002!
+        for i in range(4):
+            model.note_store.prepend_timeline_note(
+                "misskey.io",
+                TimelineType.LOCAL,
+                _make_note(f"live_b_{i}", f"live arrival b {i}"),
+            )
+        await pilot.pause(0.15)
+        await pilot.pause()
+
+        assert app.timeline_vm.selected_note_id == "n002"
+        assert note_list.index == 11
+        assert float(note_list.scroll_y) > float(w_n002.virtual_region.bottom)
+        n025_screen_y_after = float(w_n025.virtual_region.y) - float(note_list.scroll_y)
+        assert n025_screen_y_after == n025_screen_y_before
+
+        # 3) Enabling follow_latest immediately jumps to newest note at top (scroll_y == 0)
+        app.timeline_vm.set_follow_latest(True)
+        await pilot.pause()
+        assert app.timeline_vm.selected_note_id == "live_b_3"
+        assert note_list.index == 0
+        assert note_list.scroll_y == 0
+
+        # Streaming while follow_latest=True keeps index 0 at scroll_y == 0
+        model.note_store.prepend_timeline_note(
+            "misskey.io",
+            TimelineType.LOCAL,
+            _make_note("live_top", "newest on top"),
+        )
+        await pilot.pause(0.15)
+        await pilot.pause()
+        assert app.timeline_vm.selected_note_id == "live_top"
+        assert note_list.index == 0
+        assert note_list.scroll_y == 0
+
+
+async def test_selected_note_near_bottom_of_100_window_is_not_evicted_by_streaming(
+    tmp_path: Path,
+) -> None:
+    page1 = [_make_note_dict(f"n{i:03d}", f"note {i}") for i in range(100)]
+    cfg = ConfigRepository(tmp_path)
+    api = _paginated_api({None: page1})
+    model = AppModel(config=cfg, api=api)
+    vm = TimelineViewModel(model)
+
+    assert await vm.refresh(limit=100) is True
+    vm.select_note("n098")
+    assert vm.window_offset == 0
+
+    # Prepend 5 notes: n098 would be pushed to index 103 (> 99) if not protected!
+    for i in range(5):
+        model.note_store.prepend_timeline_note(
+            "misskey.io",
+            TimelineType.LOCAL,
+            _make_note(f"evict_guard_{i}", f"guard {i}"),
+        )
+
+    assert vm.selected_note_id == "n098"
+    assert any(n.note_id == "n098" for n in vm.notes)
+    assert len(vm.notes) == 100
+    assert vm.window_offset > 0
+
+    vm.dispose()
+    await model.aclose()
+
