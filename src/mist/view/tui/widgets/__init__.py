@@ -1,1 +1,1 @@
-"""Textual reusable widgets."""
+"""Textual の再利用可能ウィジェットパッケージ。"""

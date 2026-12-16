@@ -1,9 +1,9 @@
-"""2D spatial arrow-key focus navigation across Textual screens."""
+"""Textual 画面全体で矢印キーによる 2 次元空間フォーカス移動を行うモジュール。"""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Literal
+from typing import Literal, Optional
 
 from textual.containers import VerticalScroll
 from textual.geometry import Region
@@ -16,17 +16,21 @@ ARROW_KEYS: frozenset[str] = frozenset({"up", "down", "left", "right"})
 
 
 def _is_inside_expanded_select(widget: Widget) -> bool:
-    """Return True when focus is on or inside an open Select dropdown."""
-    node: Widget | None = widget
-    while node is not None:
-        if isinstance(node, Select) and node.expanded:
+    """フォーカスが展開中の Select ドロップダウン自身またはその子孫にあるか判定する。"""
+    current_widget: Optional[Widget] = widget
+
+    while current_widget is not None:
+        if isinstance(current_widget, Select) and current_widget.expanded:
+            # 展開中のドロップダウン内では選択肢移動を優先するため空間移動を抑止する
             return True
-        node = node.parent if isinstance(node.parent, Widget) else None
+
+        current_widget = current_widget.parent if isinstance(current_widget.parent, Widget) else None
+
     return False
 
 
 def _should_navigate_from(widget: Widget, direction: Direction) -> bool:
-    """Decide whether an arrow key should leave `widget` instead of acting inside it."""
+    """現在のウィジェット内操作を優先せず、指定方向へフォーカス移動してよいか判定する。"""
     if _is_inside_expanded_select(widget):
         return False
 
@@ -37,6 +41,7 @@ def _should_navigate_from(widget: Widget, direction: Direction) -> bool:
         return not widget.expanded
 
     if isinstance(widget, Input):
+        # 1 行入力では上下キーは常に外部移動し、左右キーはカーソルが端にある場合のみ移動する
         if direction in ("up", "down"):
             return True
         if direction == "left":
@@ -46,19 +51,23 @@ def _should_navigate_from(widget: Widget, direction: Direction) -> bool:
         return False
 
     if isinstance(widget, TextArea):
-        row, _col = widget.cursor_location
-        last_row = max(0, widget.document.line_count - 1)
+        # 複数行入力では左右キーをテキスト編集専用とし、上下キーのみ先頭行・最終行から外へ逃がす
+        cursor_row, _cursor_col = widget.cursor_location
+        last_line_index = max(0, widget.document.line_count - 1)
+
         if direction == "up":
-            return row <= 0
+            return cursor_row <= 0
         if direction == "down":
-            return row >= last_row
-        # Keep left/right strictly for horizontal editing inside multi-line text.
+            return cursor_row >= last_line_index
         return False
 
     if isinstance(widget, ListView):
+        # 縦リストでは左右キーで隣接ペインへ移動し、上下キーは空または先頭・末尾でのみ移動する
         if direction in ("left", "right"):
             return True
+
         item_count = len(widget.children)
+
         if item_count == 0 or widget.index is None:
             return True
         if direction == "up":
@@ -68,18 +77,22 @@ def _should_navigate_from(widget: Widget, direction: Direction) -> bool:
         return False
 
     if isinstance(widget, OptionList):
+        # 選択肢リストでも左右キーで隣接要素へ移動し、上下キーは空または端でのみ抜ける
         if direction in ("left", "right"):
             return True
-        item_count = widget.option_count
-        if item_count == 0 or widget.highlighted is None:
+
+        option_count = widget.option_count
+
+        if option_count == 0 or widget.highlighted is None:
             return True
         if direction == "up":
             return widget.highlighted <= 0
         if direction == "down":
-            return widget.highlighted >= item_count - 1
+            return widget.highlighted >= option_count - 1
         return False
 
     if isinstance(widget, VerticalScroll):
+        # スクロール可能ペインでは左右キーは常に移動し、上下キーはスクロール端に到達時のみ移動する
         if direction in ("left", "right"):
             return True
         if direction == "up":
@@ -92,113 +105,144 @@ def _should_navigate_from(widget: Widget, direction: Direction) -> bool:
 
 
 def _is_ancestor(possible_ancestor: Widget, node: Widget) -> bool:
-    parent = node.parent
-    while isinstance(parent, Widget):
-        if parent is possible_ancestor:
+    """`possible_ancestor` が `node` の祖先ウィジェットであるかを返す。"""
+    parent_widget = node.parent
+
+    while isinstance(parent_widget, Widget):
+        if parent_widget is possible_ancestor:
             return True
-        parent = parent.parent
+        parent_widget = parent_widget.parent
+
     return False
 
 
 def _has_focusable_descendant(widget: Widget, focus_chain: Sequence[Widget]) -> bool:
-    return any(other is not widget and _is_ancestor(widget, other) for other in focus_chain)
+    """`focus_chain` 内に `widget` の子孫ウィジェットが含まれるかを返す。"""
+    return any(
+        candidate_widget is not widget and _is_ancestor(widget, candidate_widget)
+        for candidate_widget in focus_chain
+    )
 
 
 def _eligible_candidates(screen: Screen[object]) -> list[Widget]:
-    chain = list(screen.focus_chain)
-    result: list[Widget] = []
-    for widget in chain:
+    """現在画面上で空間フォーカス移動の候補にできる可視・有効ウィジェット一覧を返す。"""
+    focus_chain = list(screen.focus_chain)
+    eligible_widgets: list[Widget] = []
+
+    for widget in focus_chain:
         if widget.disabled or not widget.display or not widget.visible:
+            # 無効・非表示のウィジェットは移動候補から除外する
             continue
+
         if widget.region.width <= 0 or widget.region.height <= 0:
+            # レイアウト面積を持たないウィジェットは空間計算できないため除外する
             continue
-        # Skip wrapper scroll containers that simply host focusable child widgets.
-        if isinstance(widget, VerticalScroll) and _has_focusable_descendant(widget, chain):
+
+        if isinstance(widget, VerticalScroll) and _has_focusable_descendant(widget, focus_chain):
+            # フォーカス可能な子要素を内包するスクロールコンテナ自体はラッパー扱いとしてスキップする
             continue
-        result.append(widget)
-    return result
+
+        eligible_widgets.append(widget)
+
+    return eligible_widgets
 
 
 def select_spatial_neighbor(
     current: Region,
     candidates: Sequence[tuple[Widget, Region]],
     direction: Direction,
-) -> Widget | None:
-    """Pick the most intuitive neighboring widget in `direction` using 2D bounding boxes."""
-    cur_cx = current.x + current.width / 2.0
-    cur_cy = current.y + current.height / 2.0
+) -> Optional[Widget]:
+    """2 次元バウンディングボックスをもとに指定方向で最も自然な隣接ウィジェットを選ぶ。
 
-    best_aligned: tuple[float, float, Widget] | None = None
-    best_fallback: tuple[float, float, Widget] | None = None
+    同一行・同一列に重なり（直交方向の重畳）がある候補を最優先し、
+    該当しない場合のみ斜め方向のフォールバック候補から最短スコアの要素を返す。
+    """
+    current_center_x = current.x + current.width / 2.0
+    current_center_y = current.y + current.height / 2.0
+    best_aligned: Optional[tuple[float, float, Widget]] = None
+    best_fallback: Optional[tuple[float, float, Widget]] = None
 
-    for widget, reg in candidates:
-        cx = reg.x + reg.width / 2.0
-        cy = reg.y + reg.height / 2.0
+    for candidate_widget, candidate_region in candidates:
+        candidate_center_x = candidate_region.x + candidate_region.width / 2.0
+        candidate_center_y = candidate_region.y + candidate_region.height / 2.0
 
         if direction == "right":
-            if cx <= cur_cx + 0.01 or reg.right <= current.right:
+            # 右方向: 中心・右端ともに現在領域より右側にある候補のみ対象とし、縦方向の重なりを算出する
+            if candidate_center_x <= current_center_x + 0.01 or candidate_region.right <= current.right:
                 continue
-            primary = max(0.0, float(reg.x - current.right))
-            secondary = abs(cy - cur_cy)
-            overlap = min(current.bottom, reg.bottom) - max(current.y, reg.y)
+            primary_distance = max(0.0, float(candidate_region.x - current.right))
+            secondary_distance = abs(candidate_center_y - current_center_y)
+            orthogonal_overlap = min(current.bottom, candidate_region.bottom) - max(current.y, candidate_region.y)
         elif direction == "left":
-            if cx >= cur_cx - 0.01 or reg.x >= current.x:
+            # 左方向: 中心・左端ともに現在領域より左側にある候補のみ対象とし、縦方向の重なりを算出する
+            if candidate_center_x >= current_center_x - 0.01 or candidate_region.x >= current.x:
                 continue
-            primary = max(0.0, float(current.x - reg.right))
-            secondary = abs(cy - cur_cy)
-            overlap = min(current.bottom, reg.bottom) - max(current.y, reg.y)
+            primary_distance = max(0.0, float(current.x - candidate_region.right))
+            secondary_distance = abs(candidate_center_y - current_center_y)
+            orthogonal_overlap = min(current.bottom, candidate_region.bottom) - max(current.y, candidate_region.y)
         elif direction == "down":
-            if cy <= cur_cy + 0.01 or reg.bottom <= current.bottom:
+            # 下方向: 中心・下端ともに現在領域より下側にある候補のみ対象とし、横方向の重なりを算出する
+            if candidate_center_y <= current_center_y + 0.01 or candidate_region.bottom <= current.bottom:
                 continue
-            primary = max(0.0, float(reg.y - current.bottom))
-            secondary = abs(cx - cur_cx)
-            overlap = min(current.right, reg.right) - max(current.x, reg.x)
-        else:  # "up"
-            if cy >= cur_cy - 0.01 or reg.y >= current.y:
-                continue
-            primary = max(0.0, float(current.y - reg.bottom))
-            secondary = abs(cx - cur_cx)
-            overlap = min(current.right, reg.right) - max(current.x, reg.x)
-
-        if overlap > 0:
-            # Prefer directly aligned targets on the same row/column first.
-            score = (primary + secondary * 0.35, secondary, widget)
-            if best_aligned is None or (score[0], score[1]) < (best_aligned[0], best_aligned[1]):
-                best_aligned = score
+            primary_distance = max(0.0, float(candidate_region.y - current.bottom))
+            secondary_distance = abs(candidate_center_x - current_center_x)
+            orthogonal_overlap = min(current.right, candidate_region.right) - max(current.x, candidate_region.x)
         else:
-            score = (primary + secondary * 2.5, secondary, widget)
-            if best_fallback is None or (score[0], score[1]) < (best_fallback[0], best_fallback[1]):
-                best_fallback = score
+            # 上方向: 中心・上端ともに現在領域より上側にある候補のみ対象とし、横方向の重なりを算出する
+            if candidate_center_y >= current_center_y - 0.01 or candidate_region.y >= current.y:
+                continue
+            primary_distance = max(0.0, float(current.y - candidate_region.bottom))
+            secondary_distance = abs(candidate_center_x - current_center_x)
+            orthogonal_overlap = min(current.right, candidate_region.right) - max(current.x, candidate_region.x)
 
-    chosen = best_aligned if best_aligned is not None else best_fallback
-    return chosen[2] if chosen is not None else None
+        if orthogonal_overlap > 0:
+            # 同一行または同一列に重なる候補は、軸ずれペナルティを抑えて最優先グループで評価する
+            candidate_score = (primary_distance + secondary_distance * 0.35, secondary_distance, candidate_widget)
+            if best_aligned is None or (candidate_score[0], candidate_score[1]) < (best_aligned[0], best_aligned[1]):
+                best_aligned = candidate_score
+        else:
+            # 重なりのない斜め方向の候補は、軸ずれペナルティを大きくしてフォールバックとして評価する
+            candidate_score = (primary_distance + secondary_distance * 2.5, secondary_distance, candidate_widget)
+            if best_fallback is None or (candidate_score[0], candidate_score[1]) < (best_fallback[0], best_fallback[1]):
+                best_fallback = candidate_score
+
+    selected_entry = best_aligned if best_aligned is not None else best_fallback
+
+    return selected_entry[2] if selected_entry is not None else None
 
 
 def handle_arrow_navigation(screen: Screen[object], key: str) -> bool:
-    """Attempt directional focus transfer on `screen`; returns True if handled."""
+    """画面上で矢印キーによる空間フォーカス移動を試み、移動できた場合 True を返す。"""
     if key not in ARROW_KEYS:
         return False
-    direction: Direction = key  # type: ignore[assignment]
 
+    direction: Direction = key  # type: ignore[assignment]
     candidates = _eligible_candidates(screen)
+
     if not candidates:
         return False
 
-    focused = screen.focused
-    if focused is None:
+    focused_widget = screen.focused
+
+    if focused_widget is None:
+        # フォーカス未設定の画面では最初の有効候補へフォーカスを当てる
         candidates[0].focus()
         candidates[0].scroll_visible()
         return True
 
-    if not _should_navigate_from(focused, direction):
+    if not _should_navigate_from(focused_widget, direction):
         return False
 
+    # 自分自身および親子関係にあるコンテナは除外して隣接候補リストを構築する
     target_pairs = [
-        (w, w.region)
-        for w in candidates
-        if w is not focused and not _is_ancestor(w, focused) and not _is_ancestor(focused, w)
+        (candidate_widget, candidate_widget.region)
+        for candidate_widget in candidates
+        if candidate_widget is not focused_widget
+        and not _is_ancestor(candidate_widget, focused_widget)
+        and not _is_ancestor(focused_widget, candidate_widget)
     ]
-    next_widget = select_spatial_neighbor(focused.region, target_pairs, direction)
+    next_widget = select_spatial_neighbor(focused_widget.region, target_pairs, direction)
+
     if next_widget is None:
         return False
 

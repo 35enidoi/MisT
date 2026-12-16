@@ -1,13 +1,13 @@
-"""Domain error codes and exception hierarchy (UI-independent)."""
+"""UI 非依存のドメインエラーコードおよび例外階層。"""
 
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Any
+from typing import Any, Optional
 
 
 class ErrorCode(StrEnum):
-    """Structured error codes translated by the View layer."""
+    """View 層で翻訳メッセージへ変換される構造化エラーコード。"""
 
     AUTH_REQUIRED = "auth_required"
     INVALID_INSTANCE = "invalid_instance"
@@ -22,33 +22,37 @@ class ErrorCode(StrEnum):
 
 
 class MistError(Exception):
-    """Base domain exception carrying a structured ErrorCode."""
+    """構造化エラーコード `ErrorCode` を保持するドメイン基底例外。"""
 
     def __init__(
         self,
         code: ErrorCode,
-        detail: str | None = None,
+        detail: Optional[str] = None,
         *,
-        params: dict[str, Any] | None = None,
+        params: Optional[dict[str, Any]] = None,
     ) -> None:
+        """エラーコード・詳細情報・翻訳用パラメータを設定して例外を初期化する。"""
         self.code = code
         self.detail = detail
         self.params: dict[str, Any] = dict(params) if params else {}
-        message = f"{code.value}: {detail}" if detail else code.value
-        super().__init__(message)
+
+        error_message = f"{code.value}: {detail}" if detail else code.value
+        super().__init__(error_message)
 
 
 class AuthRequiredError(MistError):
-    """Raised when an operation requires an authenticated account."""
+    """認証済みアカウントが必要な操作を未ログイン状態で実行した際の例外。"""
 
-    def __init__(self, detail: str | None = None) -> None:
+    def __init__(self, detail: Optional[str] = None) -> None:
+        """認証必須エラー（`AUTH_REQUIRED`）を初期化する。"""
         super().__init__(ErrorCode.AUTH_REQUIRED, detail)
 
 
 class InvalidInstanceError(MistError):
-    """Raised when an instance host/URL is malformed or empty."""
+    """インスタンスのホスト名または URL が空・不正な形式だった際の例外。"""
 
     def __init__(self, instance: str) -> None:
+        """不正インスタンスエラー（`INVALID_INSTANCE`）を初期化する。"""
         super().__init__(
             ErrorCode.INVALID_INSTANCE,
             f"Invalid instance: {instance!r}",
@@ -57,34 +61,41 @@ class InvalidInstanceError(MistError):
 
 
 class NetworkError(MistError):
-    """Raised on connection or transport failures."""
+    """通信接続エラーやトランスポート障害が発生した際の例外。"""
 
-    def __init__(self, detail: str | None = None, *, timed_out: bool = False) -> None:
-        code = ErrorCode.TIMEOUT if timed_out else ErrorCode.NETWORK_ERROR
-        super().__init__(code, detail)
+    def __init__(self, detail: Optional[str] = None, *, timed_out: bool = False) -> None:
+        """タイムアウト有無に応じてエラーコードを選択し、通信例外を初期化する。"""
+        error_code = ErrorCode.TIMEOUT if timed_out else ErrorCode.NETWORK_ERROR
+
+        super().__init__(error_code, detail)
 
 
 class ApiError(MistError):
-    """Raised when the Misskey API returns an error status."""
+    """Misskey API がエラーステータスを返却した際の例外。"""
 
     def __init__(
         self,
-        detail: str | None = None,
+        detail: Optional[str] = None,
         *,
-        status_code: int | None = None,
-        api_code: str | None = None,
+        status_code: Optional[int] = None,
+        api_code: Optional[str] = None,
     ) -> None:
-        code = (
-            ErrorCode.UNAUTHORIZED
-            if status_code in (401, 403)
-            else ErrorCode.NOT_FOUND
-            if status_code == 404
-            else ErrorCode.API_ERROR
-        )
+        """HTTP ステータスコードに応じて適切な `ErrorCode` を割り当てて初期化する。"""
+        if status_code in (401, 403):
+            # 認証失敗・権限不足のステータスは UNAUTHORIZED として分類する
+            error_code = ErrorCode.UNAUTHORIZED
+        elif status_code == 404:
+            # 対象リソース未検出のステータスは NOT_FOUND として分類する
+            error_code = ErrorCode.NOT_FOUND
+        else:
+            # その他の HTTP エラーは汎用 API エラーとして分類する
+            error_code = ErrorCode.API_ERROR
+
         self.status_code = status_code
         self.api_code = api_code
+
         super().__init__(
-            code,
+            error_code,
             detail,
             params={
                 "status_code": status_code,
@@ -95,7 +106,8 @@ class ApiError(MistError):
 
 
 class MiAuthFailedError(MistError):
-    """Raised when MiAuth verification does not succeed."""
+    """MiAuth 認証の検証に失敗した際の例外。"""
 
-    def __init__(self, detail: str | None = None) -> None:
+    def __init__(self, detail: Optional[str] = None) -> None:
+        """MiAuth 認証失敗エラー（`MIAUTH_FAILED`）を初期化する。"""
         super().__init__(ErrorCode.MIAUTH_FAILED, detail)

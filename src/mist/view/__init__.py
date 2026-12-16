@@ -1,1 +1,1 @@
-"""View frontends (UI framework dependencies are isolated here)."""
+"""View フロントエンド層（UI フレームワーク依存をここに隔離）。"""

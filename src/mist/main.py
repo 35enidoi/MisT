@@ -1,4 +1,4 @@
-"""CLI entry point for MisT (`mist` console script)."""
+"""MisT の CLI エントリポイント（`mist` コンソールスクリプト）。"""
 
 from __future__ import annotations
 
@@ -13,13 +13,17 @@ logger = logging.getLogger(__name__)
 
 
 def main() -> None:
-    """Configure file logging and launch the Textual TUI application."""
+    """ファイルロガーを初期化し、Textual TUI アプリケーションを起動する。"""
     log_path = configure_logging()
     logger.info("Starting MisT v%s (log_path=%s)", __version__, log_path)
+
     try:
-        app = MistTuiApp(model=AppModel(enable_streaming=True))
-        app.run()
+        # 本番エントリのみ WebSocket ストリーミングを有効化して TUI を起動する
+        app_model = AppModel(enable_streaming=True)
+        tui_app = MistTuiApp(model=app_model)
+        tui_app.run()
     except Exception:
+        # 捕捉されなかった致命的例外をログファイルへ記録してから再送出する
         logger.exception("Fatal unhandled exception in MisT")
         raise
     finally:

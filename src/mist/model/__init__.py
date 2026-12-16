@@ -1,1 +1,1 @@
-"""Model layer (UI-independent domain, config, API, store)."""
+"""Model 層（UI 非依存のドメイン・設定・API・ストア・ストリーミング）。"""

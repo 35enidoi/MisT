@@ -19,7 +19,7 @@ from mist.model.config import ConfigRepository
 from mist.model.domain import TimelineType
 from mist.model.errors import MistError
 from mist.model.store import InMemoryNoteStore, InMemoryNotificationStore
-from mist.model.streaming import StreamStatus, StreamingService
+from mist.model.streaming import StreamingService, StreamStatus
 from mist.view.tui.app import MistTuiApp
 from mist.view.tui.screens.notification import NotificationScreen
 from mist.view.tui.screens.timeline import TimelineScreen

@@ -26,9 +26,40 @@ build-backend = "uv_build"
 dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.7",
 ]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 127
+src = ["src", "tests"]
+extend-exclude = [".github"]
+
+[tool.ruff.lint]
+select = [
+    "E",     # pycodestyle errors (PEP 8)
+    "W",     # pycodestyle warnings (PEP 8)
+    "F",     # Pyflakes
+    "I",     # isort
+    "N",     # pep8-naming
+    "UP",    # pyupgrade
+    "B",     # flake8-bugbear
+    "SIM",   # flake8-simplify
+    "C4",    # flake8-comprehensions
+    "PIE",   # flake8-pie
+    "RET",   # flake8-return
+    "ASYNC", # flake8-async
+    "PT",    # flake8-pytest-style
+    "RUF",   # Ruff-specific rules
+]
+ignore = [
+    "RUF001", # Allow intentional Japanese / kaomoji Unicode characters in strings
+    "RUF002", # Allow intentional Japanese Unicode characters in docstrings
+    "RUF003", # Allow intentional Japanese Unicode characters in comments
+    "UP045",  # Allow typing.Optional[T] instead of T | None
+]
