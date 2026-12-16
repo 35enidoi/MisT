@@ -61,4 +61,5 @@ ignore = [
     "RUF001", # Allow intentional Japanese / kaomoji Unicode characters in strings
     "RUF002", # Allow intentional Japanese Unicode characters in docstrings
     "RUF003", # Allow intentional Japanese Unicode characters in comments
+    "UP045",  # Allow typing.Optional[T] instead of T | None
 ]
