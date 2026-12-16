@@ -38,7 +38,8 @@ uv run mist
 ### 主なキー操作（タイムライン画面）
 - `↑` / `↓` / `←` / `→`: ボタン・入力欄・リスト・詳細パネル間のフォーカス移動（`Tab` も併用可）
 - `[` / `]`（または中央セパレーターのマウスドラッグ）: 左右ペインの幅調整
-- `j` / `k`（またはリスト上で `↑` / `↓`）: ノート選択（下端付近まで進むと過去ノートを自動で追加読込）
+- `j` / `k`（またはリスト上で `↑` / `↓`）: ノート選択（最大 100 件ウィンドウ表示、下端付近で過去ノートを自動読込／上端付近で新しい側へ自動復帰）
+- `t`（またはリスト上のトグルボタン）: 最新を自動表示（ON/OFF 切替、リスト内アイテム選択で自動解除）
 - `r`: タイムライン更新
 - `1`〜`4`: タイムライン切替（HTL / LTL / STL / GTL）
 - `n`: 新規ノート作成（ドラフト保存・一覧読込・ダイレクト宛先ユーザー検索対応） / `f`: 通知一覧 / `c`: 設定画面
@@ -49,6 +50,14 @@ uv run mist
 ```bash
 uv run pytest
 ```
+
+## 開発・アーキテクチャドキュメント
+- [AGENTS.md](AGENTS.md) — 開発規約・MVVM 依存ルール・テスト/ログ・保守時の注意点
+- [src/mist/model/README.md](src/mist/model/README.md) — Model 層（REST API / SQLite / WebSocket ストリーミング / 設定）
+- [src/mist/viewmodel/README.md](src/mist/viewmodel/README.md) — ViewModel 層（UI 非依存状態・100 件ウィンドウ・コマンド）
+- [src/mist/view/README.md](src/mist/view/README.md) / [src/mist/view/tui/README.md](src/mist/view/tui/README.md) — View 層・Textual TUI 実装・将来の GUI 追加指針
+- [src/mist/i18n/README.md](src/mist/i18n/README.md) — 多言語辞書・`Translator` 運用ルール
+- [keikaku.md](keikaku.md) — 再構築の設計方針・フェーズ別ロードマップ
 
 ## 使っている主なライブラリ
 - [Textual](https://github.com/Textualize/textual)
