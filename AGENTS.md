@@ -131,6 +131,12 @@ src/mist/
   - プログラム的な `list_view.index` 更新は `with list_view.prevent(ListView.Highlighted):` と `ScrollNotifyListView.set_index_without_scroll()` を併用し、意図しない `follow_latest` 解除や画面外選択アイテムへの強制ジャンプを防ぎます。
 - **`Select` の初回 `Select.Changed` ガード**: Textual の `Select` はマウント直後や `set_options()` 後に `Select.Changed` を非同期発火します。ハンドラでは必ず現在値との差分チェック（`event.value != current_value`）を行ってください。
 
+### コーディングスタイル（可読性規約）
+- **具体的な変数名**: `for item in ...` や `i` / `n` / `row` のような汎用・省略名ではなく、対象ドメインが一目で分かる変数名（`notification`, `note_item`, `account`, `emoji` 等）を使う。
+- **処理ごとの空行**: 変数の初期化ブロック直後や処理のまとまり（ガード節・準備・メイン処理・状態更新・`return`）の間に 1 行の空行を挟み、コードが固まらないようにする。
+- **日本語の docstring とコメント**: モジュール・クラス・関数/メソッドには日本語の docstring を記述し、長い・複雑な `if` / `elif` / `else` ブロック直下には条件の意図を説明する日本語コメントを添える。
+- **型注釈**: `None` を許容する型注釈（特に関数引数）は `T | None` ではなく `typing.Optional[T]` を使用する（`pyproject.toml` で `UP045` を除外済み）。
+
 ---
 
 ## 7. 変更時のチェックリスト

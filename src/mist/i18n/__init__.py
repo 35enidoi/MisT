@@ -1,1 +1,1 @@
-"""Internationalization helpers and JSON catalogs."""
+"""多言語化（i18n）ヘルパーおよび JSON 翻訳カタログパッケージ。"""

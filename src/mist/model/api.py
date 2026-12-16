@@ -1,11 +1,11 @@
-"""Thin async Misskey REST API client powered by httpx.AsyncClient."""
+"""httpx.AsyncClient を利用した軽量な非同期 Misskey REST API クライアント。"""
 
 from __future__ import annotations
 
 import logging
 import uuid
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, Optional
 from urllib.parse import urlencode
 
 import httpx
@@ -53,14 +53,20 @@ _TIMELINE_ENDPOINTS: dict[TimelineType, str] = {
 
 
 class MisskeyApiClient:
-    """Async REST client for Misskey-compatible instances."""
+    """Misskey 互換インスタンス向けの非同期 REST API クライアント。"""
 
     def __init__(
         self,
         *,
-        client: httpx.AsyncClient | None = None,
+        client: Optional[httpx.AsyncClient] = None,
         timeout: float = 15.0,
     ) -> None:
+        """API クライアントを初期化する。
+
+        Args:
+            client: 外部から注入する既存の AsyncClient。未指定時は内部生成する。
+            timeout: 内部生成するクライアントのタイムアウト秒数。
+        """
         self._owns_client = client is None
         self._client = (
             client
@@ -72,13 +78,16 @@ class MisskeyApiClient:
         )
 
     async def aclose(self) -> None:
+        """内部生成した HTTP クライアントを明示的にクローズする。"""
         if self._owns_client:
             await self._client.aclose()
 
     async def __aenter__(self) -> MisskeyApiClient:
+        """非同期コンテキストマネージャ開始時に自身を返す。"""
         return self
 
     async def __aexit__(self, *_: object) -> None:
+        """非同期コンテキストマネージャ終了時にクライアントをクローズする。"""
         await self.aclose()
 
     def create_miauth_session(
@@ -88,6 +97,7 @@ class MisskeyApiClient:
         app_name: str = DEFAULT_APP_NAME,
         permissions: Sequence[str] = DEFAULT_MIAUTH_PERMISSIONS,
     ) -> MiAuthSession:
+        """MiAuth 認証用のセッション ID と認可 URL を生成する。"""
         host = normalize_instance(instance)
         session_id = str(uuid.uuid4())
         query = urlencode(
@@ -97,20 +107,26 @@ class MisskeyApiClient:
             }
         )
         url = f"https://{host}/miauth/{session_id}?{query}"
+
         return MiAuthSession(session_id=session_id, instance=host, url=url)
 
     async def check_miauth(self, session: MiAuthSession) -> tuple[str, User]:
-        data = await self._post(
+        """MiAuth セッションの承認状態を確認し、トークンとユーザー情報を取得する。"""
+        response_data = await self._post(
             session.instance,
             f"miauth/{session.session_id}/check",
             {},
         )
-        if not isinstance(data, Mapping) or not data.get("ok"):
+
+        if not isinstance(response_data, Mapping) or not response_data.get("ok"):
+            # レスポンス形式が不正、またはユーザーによる承認がまだ完了していない場合は失敗とする
             raise MiAuthFailedError("MiAuth session was not approved yet")
 
-        token = data.get("token")
-        raw_user = data.get("user")
+        token = response_data.get("token")
+        raw_user = response_data.get("user")
+
         if not isinstance(token, str) or not token:
+            # 承認済みレスポンスに有効なアクセストークンが含まれない場合は失敗とする
             raise MiAuthFailedError("MiAuth response did not include a token")
 
         user = (
@@ -118,16 +134,22 @@ class MisskeyApiClient:
             if isinstance(raw_user, Mapping)
             else User(id="", username="unknown")
         )
+
         return token, user
 
     async def get_meta(self, instance: str) -> InstanceMeta:
+        """対象インスタンスのメタ情報（/api/meta）を取得する。"""
         host = normalize_instance(instance)
-        data = await self._post(host, "meta", {"detail": False})
-        if not isinstance(data, Mapping):
+
+        response_data = await self._post(host, "meta", {"detail": False})
+
+        if not isinstance(response_data, Mapping):
             raise ApiError("Unexpected /api/meta response format")
-        return InstanceMeta.from_dict(host, data)
+
+        return InstanceMeta.from_dict(host, response_data)
 
     async def fetch_bytes(self, url: str) -> bytes:
+        """指定 URL からアイコン等のバイナリデータを取得する。"""
         try:
             response = await self._client.get(url, follow_redirects=True)
         except httpx.TimeoutException as exc:
@@ -136,51 +158,64 @@ class MisskeyApiClient:
             raise NetworkError(str(exc)) from exc
 
         if response.status_code >= 400:
+            # 4xx / 5xx 応答はアセット取得失敗の API エラーとして送出する
             raise ApiError(
                 f"Failed to fetch asset ({response.status_code})",
                 status_code=response.status_code,
             )
+
         return response.content
 
     async def verify_token(self, instance: str, token: str) -> User:
+        """アクセストークンを /api/i で検証し、ログイン中ユーザー情報を返す。"""
         host = normalize_instance(instance)
         cleaned_token = token.strip()
+
         if not cleaned_token:
             raise AuthRequiredError("Token is empty")
-        data = await self._post(host, "i", {}, token=cleaned_token)
-        if not isinstance(data, Mapping):
+
+        response_data = await self._post(host, "i", {}, token=cleaned_token)
+
+        if not isinstance(response_data, Mapping):
             raise ApiError("Unexpected /api/i response format")
-        return User.from_dict(data)
+
+        return User.from_dict(response_data)
 
     async def get_timeline(
         self,
         instance: str,
         timeline: TimelineType,
         *,
-        token: str | None = None,
+        token: Optional[str] = None,
         limit: int = 30,
-        since_id: str | None = None,
-        until_id: str | None = None,
+        since_id: Optional[str] = None,
+        until_id: Optional[str] = None,
     ) -> list[Note]:
+        """指定タイムラインのノート一覧を取得する。"""
         host = normalize_instance(instance)
+
         if timeline.requires_auth and not token:
+            # ホーム／ソーシャルなど認証必須タイムラインでトークン未設定の場合は拒否する
             raise AuthRequiredError(f"{timeline.value} requires authentication")
 
         payload: dict[str, Any] = {"limit": limit}
+
         if since_id is not None:
             payload["sinceId"] = since_id
         if until_id is not None:
             payload["untilId"] = until_id
 
         endpoint = _TIMELINE_ENDPOINTS[timeline]
-        data = await self._post(host, endpoint, payload, token=token)
-        if not isinstance(data, list):
+
+        response_data = await self._post(host, endpoint, payload, token=token)
+
+        if not isinstance(response_data, list):
             raise ApiError(f"Unexpected response format for {endpoint}")
 
         return [
-            Note.from_dict(host, item)
-            for item in data
-            if isinstance(item, Mapping)
+            Note.from_dict(host, raw_note)
+            for raw_note in response_data
+            if isinstance(raw_note, Mapping)
         ]
 
     async def get_note(
@@ -188,47 +223,60 @@ class MisskeyApiClient:
         instance: str,
         note_id: str,
         *,
-        token: str | None = None,
+        token: Optional[str] = None,
     ) -> Note:
+        """指定 ID の単一ノート詳細（/api/notes/show）を取得する。"""
         host = normalize_instance(instance)
-        data = await self._post(host, "notes/show", {"noteId": note_id}, token=token)
-        if not isinstance(data, Mapping):
+
+        response_data = await self._post(host, "notes/show", {"noteId": note_id}, token=token)
+
+        if not isinstance(response_data, Mapping):
             raise ApiError("Unexpected response format for notes/show")
-        return Note.from_dict(host, data)
+
+        return Note.from_dict(host, response_data)
 
     async def create_note(
         self,
         instance: str,
         *,
         token: str,
-        text: str | None = None,
-        cw: str | None = None,
+        text: Optional[str] = None,
+        cw: Optional[str] = None,
         visibility: Visibility = Visibility.PUBLIC,
-        visible_user_ids: Sequence[str] | None = None,
-        reply_id: str | None = None,
-        renote_id: str | None = None,
+        visible_user_ids: Optional[Sequence[str]] = None,
+        reply_id: Optional[str] = None,
+        renote_id: Optional[str] = None,
     ) -> Note:
+        """新規ノート（通常投稿・返信・リノート・ダイレクト投稿）を作成する。"""
         host = normalize_instance(instance)
+
         if not token:
             raise AuthRequiredError("Creating a note requires authentication")
 
         payload: dict[str, Any] = {"visibility": visibility.value}
+
         if text is not None and text != "":
             payload["text"] = text
         if cw is not None and cw != "":
             payload["cw"] = cw
         if visible_user_ids:
+            # 順序を維持したまま重複する宛先ユーザー ID を取り除く
             payload["visibleUserIds"] = list(dict.fromkeys(visible_user_ids))
         if reply_id is not None:
             payload["replyId"] = reply_id
         if renote_id is not None:
             payload["renoteId"] = renote_id
 
-        data = await self._post(host, "notes/create", payload, token=token)
-        if isinstance(data, Mapping) and isinstance(data.get("createdNote"), Mapping):
-            return Note.from_dict(host, data["createdNote"])
-        if isinstance(data, Mapping) and data.get("id"):
-            return Note.from_dict(host, data)
+        response_data = await self._post(host, "notes/create", payload, token=token)
+
+        if isinstance(response_data, Mapping) and isinstance(response_data.get("createdNote"), Mapping):
+            # 標準的な notes/create レスポンスの createdNote オブジェクトからノートを復元する
+            return Note.from_dict(host, response_data["createdNote"])
+
+        if isinstance(response_data, Mapping) and response_data.get("id"):
+            # 一部の互換実装でノートオブジェクト本体が直接返された場合はそのまま復元する
+            return Note.from_dict(host, response_data)
+
         raise ApiError("Unexpected response format for notes/create")
 
     async def list_drafts(
@@ -238,21 +286,26 @@ class MisskeyApiClient:
         token: str,
         limit: int = 30,
     ) -> list[NoteDraft]:
+        """認証ユーザーの下書き一覧（予約投稿を除く）を取得する。"""
         host = normalize_instance(instance)
+
         if not token:
             raise AuthRequiredError("Listing note drafts requires authentication")
-        data = await self._post(
+
+        response_data = await self._post(
             host,
             "notes/drafts/list",
             {"limit": limit, "scheduled": False},
             token=token,
         )
-        if not isinstance(data, list):
+
+        if not isinstance(response_data, list):
             raise ApiError("Unexpected response format for notes/drafts/list")
+
         return [
-            NoteDraft.from_dict(host, item)
-            for item in data
-            if isinstance(item, Mapping) and item.get("id")
+            NoteDraft.from_dict(host, raw_draft)
+            for raw_draft in response_data
+            if isinstance(raw_draft, Mapping) and raw_draft.get("id")
         ]
 
     async def create_draft(
@@ -260,14 +313,16 @@ class MisskeyApiClient:
         instance: str,
         *,
         token: str,
-        text: str | None = None,
-        cw: str | None = None,
+        text: Optional[str] = None,
+        cw: Optional[str] = None,
         visibility: Visibility = Visibility.PUBLIC,
-        visible_user_ids: Sequence[str] | None = None,
-        reply_id: str | None = None,
-        renote_id: str | None = None,
+        visible_user_ids: Optional[Sequence[str]] = None,
+        reply_id: Optional[str] = None,
+        renote_id: Optional[str] = None,
     ) -> NoteDraft:
+        """新しいノート下書きをサーバー上に作成する。"""
         host = normalize_instance(instance)
+
         if not token:
             raise AuthRequiredError("Creating a note draft requires authentication")
 
@@ -279,11 +334,17 @@ class MisskeyApiClient:
             reply_id=reply_id,
             renote_id=renote_id,
         )
-        data = await self._post(host, "notes/drafts/create", payload, token=token)
-        if isinstance(data, Mapping) and isinstance(data.get("createdDraft"), Mapping):
-            return NoteDraft.from_dict(host, data["createdDraft"])
-        if isinstance(data, Mapping) and data.get("id"):
-            return NoteDraft.from_dict(host, data)
+
+        response_data = await self._post(host, "notes/drafts/create", payload, token=token)
+
+        if isinstance(response_data, Mapping) and isinstance(response_data.get("createdDraft"), Mapping):
+            # 標準レスポンスの createdDraft ラッパーから下書きを復元する
+            return NoteDraft.from_dict(host, response_data["createdDraft"])
+
+        if isinstance(response_data, Mapping) and response_data.get("id"):
+            # 下書きオブジェクト本体が直接返された場合はそのまま復元する
+            return NoteDraft.from_dict(host, response_data)
+
         raise ApiError("Unexpected response format for notes/drafts/create")
 
     async def update_draft(
@@ -292,14 +353,16 @@ class MisskeyApiClient:
         draft_id: str,
         *,
         token: str,
-        text: str | None = None,
-        cw: str | None = None,
+        text: Optional[str] = None,
+        cw: Optional[str] = None,
         visibility: Visibility = Visibility.PUBLIC,
-        visible_user_ids: Sequence[str] | None = None,
-        reply_id: str | None = None,
-        renote_id: str | None = None,
+        visible_user_ids: Optional[Sequence[str]] = None,
+        reply_id: Optional[str] = None,
+        renote_id: Optional[str] = None,
     ) -> NoteDraft:
+        """既存のノート下書きをサーバー上で更新する。"""
         host = normalize_instance(instance)
+
         if not token:
             raise AuthRequiredError("Updating a note draft requires authentication")
 
@@ -312,12 +375,18 @@ class MisskeyApiClient:
             renote_id=renote_id,
         )
         payload["draftId"] = draft_id
-        data = await self._post(host, "notes/drafts/update", payload, token=token)
-        if isinstance(data, Mapping) and isinstance(data.get("updatedDraft"), Mapping):
-            return NoteDraft.from_dict(host, data["updatedDraft"])
-        if isinstance(data, Mapping) and data.get("id"):
-            return NoteDraft.from_dict(host, data)
-        # Some forks return 204 No Content on update
+
+        response_data = await self._post(host, "notes/drafts/update", payload, token=token)
+
+        if isinstance(response_data, Mapping) and isinstance(response_data.get("updatedDraft"), Mapping):
+            # 標準レスポンスの updatedDraft ラッパーから更新後の下書きを復元する
+            return NoteDraft.from_dict(host, response_data["updatedDraft"])
+
+        if isinstance(response_data, Mapping) and response_data.get("id"):
+            # 更新後の下書きオブジェクトが直接返された場合はそのまま復元する
+            return NoteDraft.from_dict(host, response_data)
+
+        # 一部のフォーク実装では更新時に 204 No Content を返すため、送信内容から下書きオブジェクトを構築する
         return NoteDraft(
             id=draft_id,
             instance=host,
@@ -337,9 +406,12 @@ class MisskeyApiClient:
         *,
         token: str,
     ) -> None:
+        """指定 ID のノート下書きをサーバーから削除する。"""
         host = normalize_instance(instance)
+
         if not token:
             raise AuthRequiredError("Deleting a note draft requires authentication")
+
         await self._post(host, "notes/drafts/delete", {"draftId": draft_id}, token=token)
 
     async def search_users(
@@ -347,25 +419,30 @@ class MisskeyApiClient:
         instance: str,
         query: str,
         *,
-        token: str | None = None,
+        token: Optional[str] = None,
         limit: int = 20,
     ) -> list[User]:
+        """キーワードに一致するユーザーをローカル・リモート横断で検索する。"""
         host = normalize_instance(instance)
-        cleaned = query.strip()
-        if not cleaned:
+        cleaned_query = query.strip()
+
+        if not cleaned_query:
             return []
-        data = await self._post(
+
+        response_data = await self._post(
             host,
             "users/search",
-            {"query": cleaned, "limit": limit, "origin": "combined", "detail": False},
+            {"query": cleaned_query, "limit": limit, "origin": "combined", "detail": False},
             token=token,
         )
-        if not isinstance(data, list):
+
+        if not isinstance(response_data, list):
             raise ApiError("Unexpected response format for users/search")
+
         return [
-            User.from_dict(item)
-            for item in data
-            if isinstance(item, Mapping) and item.get("id")
+            User.from_dict(raw_user)
+            for raw_user in response_data
+            if isinstance(raw_user, Mapping) and raw_user.get("id")
         ]
 
     async def get_users_by_ids(
@@ -373,24 +450,29 @@ class MisskeyApiClient:
         instance: str,
         user_ids: Sequence[str],
         *,
-        token: str | None = None,
+        token: Optional[str] = None,
     ) -> list[User]:
+        """複数のユーザー ID からユーザー情報を一括取得する（/api/users/show）。"""
         host = normalize_instance(instance)
-        unique_ids = list(dict.fromkeys(uid for uid in user_ids if uid))
-        if not unique_ids:
+        unique_user_ids = list(dict.fromkeys(user_id for user_id in user_ids if user_id))
+
+        if not unique_user_ids:
             return []
-        data = await self._post(
+
+        response_data = await self._post(
             host,
             "users/show",
-            {"userIds": unique_ids},
+            {"userIds": unique_user_ids},
             token=token,
         )
-        if not isinstance(data, list):
+
+        if not isinstance(response_data, list):
             return []
+
         return [
-            User.from_dict(item)
-            for item in data
-            if isinstance(item, Mapping) and item.get("id")
+            User.from_dict(raw_user)
+            for raw_user in response_data
+            if isinstance(raw_user, Mapping) and raw_user.get("id")
         ]
 
     async def create_reaction(
@@ -401,9 +483,12 @@ class MisskeyApiClient:
         *,
         token: str,
     ) -> None:
+        """指定ノートに対してリアクションを付与する。"""
         host = normalize_instance(instance)
+
         if not token:
             raise AuthRequiredError("Creating a reaction requires authentication")
+
         await self._post(
             host,
             "notes/reactions/create",
@@ -412,15 +497,19 @@ class MisskeyApiClient:
         )
 
     async def get_emojis(self, instance: str) -> list[Emoji]:
+        """対象インスタンスのカスタム絵文字一覧（/api/emojis）を取得する。"""
         host = normalize_instance(instance)
-        data = await self._get_json(host, "emojis")
-        raw_emojis = data.get("emojis") if isinstance(data, Mapping) else data
+
+        response_data = await self._get_json(host, "emojis")
+        raw_emojis = response_data.get("emojis") if isinstance(response_data, Mapping) else response_data
+
         if not isinstance(raw_emojis, list):
             raise ApiError("Unexpected response format for emojis")
+
         return [
-            Emoji.from_dict(host, item)
-            for item in raw_emojis
-            if isinstance(item, Mapping) and item.get("name")
+            Emoji.from_dict(host, raw_emoji)
+            for raw_emoji in raw_emojis
+            if isinstance(raw_emoji, Mapping) and raw_emoji.get("name")
         ]
 
     async def get_notifications(
@@ -429,30 +518,39 @@ class MisskeyApiClient:
         *,
         token: str,
         limit: int = 50,
-        until_id: str | None = None,
+        until_id: Optional[str] = None,
     ) -> list[Notification]:
+        """認証ユーザーの通知一覧（/api/i/notifications）を取得する。"""
         host = normalize_instance(instance)
+
         if not token:
             raise AuthRequiredError("Fetching notifications requires authentication")
+
         payload: dict[str, Any] = {"limit": limit}
+
         if until_id is not None:
             payload["untilId"] = until_id
-        data = await self._post(
+
+        response_data = await self._post(
             host,
             "i/notifications",
             payload,
             token=token,
         )
-        if not isinstance(data, list):
+
+        if not isinstance(response_data, list):
             raise ApiError("Unexpected response format for i/notifications")
+
         return [
-            Notification.from_dict(host, item)
-            for item in data
-            if isinstance(item, Mapping)
+            Notification.from_dict(host, raw_notification)
+            for raw_notification in response_data
+            if isinstance(raw_notification, Mapping)
         ]
 
     async def _get_json(self, host: str, endpoint: str) -> Any:
+        """指定エンドポイントへ GET リクエストを送り JSON レスポンスを返す。"""
         url = f"https://{host}/api/{endpoint}"
+
         try:
             response = await self._client.get(url)
         except httpx.TimeoutException as exc:
@@ -463,9 +561,17 @@ class MisskeyApiClient:
             raise NetworkError(str(exc)) from exc
 
         if response.status_code >= 400:
-            err = self._build_api_error(response)
-            logger.warning("GET /api/%s on %s returned HTTP %s (%s)", endpoint, host, err.status_code, err.api_code)
-            raise err
+            # エラーレスポンスを解析してログ出力し ApiError を送出する
+            api_error = self._build_api_error(response)
+            logger.warning(
+                "GET /api/%s on %s returned HTTP %s (%s)",
+                endpoint,
+                host,
+                api_error.status_code,
+                api_error.api_code,
+            )
+            raise api_error
+
         try:
             return response.json()
         except ValueError as exc:
@@ -480,10 +586,12 @@ class MisskeyApiClient:
         endpoint: str,
         payload: Mapping[str, Any],
         *,
-        token: str | None = None,
+        token: Optional[str] = None,
     ) -> Any:
+        """指定エンドポイントへ JSON ボディ付き POST リクエストを送信する。"""
         url = f"https://{host}/api/{endpoint}"
         body = dict(payload)
+
         if token:
             body["i"] = token
 
@@ -497,11 +605,19 @@ class MisskeyApiClient:
             raise NetworkError(str(exc)) from exc
 
         if response.status_code >= 400:
-            err = self._build_api_error(response)
-            logger.warning("POST /api/%s on %s returned HTTP %s (%s)", endpoint, host, err.status_code, err.api_code)
-            raise err
+            # エラーレスポンスを解析してログ出力し ApiError を送出する
+            api_error = self._build_api_error(response)
+            logger.warning(
+                "POST /api/%s on %s returned HTTP %s (%s)",
+                endpoint,
+                host,
+                api_error.status_code,
+                api_error.api_code,
+            )
+            raise api_error
 
         if response.status_code == 204 or not response.content:
+            # 204 No Content または空ボディ応答の場合は None を返す
             return None
 
         try:
@@ -514,21 +630,28 @@ class MisskeyApiClient:
 
     @staticmethod
     def _build_api_error(response: httpx.Response) -> ApiError:
-        api_code: str | None = None
+        """HTTP エラーレスポンスから Misskey API エラーコードと詳細文言を抽出する。"""
+        api_code: Optional[str] = None
         detail = f"HTTP {response.status_code}"
+
         try:
-            err_json = response.json()
+            error_json = response.json()
         except ValueError:
-            err_json = None
-        if isinstance(err_json, Mapping):
-            err_obj = err_json.get("error")
-            if isinstance(err_obj, Mapping):
-                raw_code = err_obj.get("code")
-                raw_msg = err_obj.get("message")
+            error_json = None
+
+        if isinstance(error_json, Mapping):
+            # Misskey 標準の {"error": {"code": ..., "message": ...}} 構造から詳細を取り出す
+            error_body = error_json.get("error")
+
+            if isinstance(error_body, Mapping):
+                raw_code = error_body.get("code")
+                raw_message = error_body.get("message")
+
                 if isinstance(raw_code, str):
                     api_code = raw_code
-                if isinstance(raw_msg, str):
-                    detail = raw_msg
+                if isinstance(raw_message, str):
+                    detail = raw_message
+
         return ApiError(
             detail,
             status_code=response.status_code,
@@ -538,16 +661,17 @@ class MisskeyApiClient:
 
 def _build_draft_payload(
     *,
-    text: str | None,
-    cw: str | None,
+    text: Optional[str],
+    cw: Optional[str],
     visibility: Visibility,
-    visible_user_ids: Sequence[str] | None,
-    reply_id: str | None,
-    renote_id: str | None,
+    visible_user_ids: Optional[Sequence[str]],
+    reply_id: Optional[str],
+    renote_id: Optional[str],
 ) -> dict[str, Any]:
-    """Build a Misskey notes/drafts/{create,update} payload honoring minLength constraints."""
+    """Misskey の minLength 制約を満たす notes/drafts/{create,update} 用ペイロードを構築する。"""
     cleaned_cw = cw.strip() if isinstance(cw, str) and cw.strip() else None
     cleaned_text = text if isinstance(text, str) and text != "" else None
+
     payload: dict[str, Any] = {
         "visibility": visibility.value,
         "text": cleaned_text,
@@ -556,4 +680,5 @@ def _build_draft_payload(
         "renoteId": renote_id,
         "visibleUserIds": list(dict.fromkeys(visible_user_ids)) if visible_user_ids else [],
     }
+
     return payload

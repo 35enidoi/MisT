@@ -1,1 +1,1 @@
-"""Textual-based TUI frontend."""
+"""Textual ベースの TUI フロントエンドパッケージ。"""

@@ -1,7 +1,12 @@
-"""Centralized Textual CSS definitions for all TUI screens and widgets."""
+"""TUI の全画面・全ウィジェット向けの Textual CSS 定義を集約するモジュール。"""
 
 from __future__ import annotations
 
+# ---------------------------------------------------------------------------
+# 共通ウィジェット用 CSS
+# ---------------------------------------------------------------------------
+
+# タイムライン一覧のノート行ウィジェット
 NOTE_LIST_ITEM_CSS = """
 NoteListItem {
     padding: 0 1;
@@ -9,6 +14,7 @@ NoteListItem {
 }
 """
 
+# 通知一覧の通知行ウィジェット
 NOTIFICATION_LIST_ITEM_CSS = """
 _NotificationListItem {
     padding: 0 1;
@@ -16,6 +22,7 @@ _NotificationListItem {
 }
 """
 
+# ペイン境界のドラッグ対応スプリッター
 PANE_SPLITTER_CSS = """
 PaneSplitter {
     width: 1;
@@ -33,6 +40,11 @@ PaneSplitter.-dragging {
 }
 """
 
+# ---------------------------------------------------------------------------
+# 各画面用 CSS
+# ---------------------------------------------------------------------------
+
+# タイムライン画面（左: ノート一覧ペイン / 右: ノート詳細ペイン）
 TIMELINE_SCREEN_CSS = """
 TimelineScreen {
     layout: vertical;
@@ -99,6 +111,7 @@ TimelineScreen {
 }
 """
 
+# 設定・アカウント管理画面
 CONFIG_SCREEN_CSS = """
 ConfigScreen {
     layout: vertical;
@@ -150,6 +163,7 @@ ConfigScreen {
 }
 """
 
+# ノート作成・編集画面
 CREATE_NOTE_SCREEN_CSS = """
 CreateNoteScreen {
     layout: vertical;
@@ -204,6 +218,7 @@ CreateNoteScreen {
 }
 """
 
+# リアクション・絵文字選択画面
 REACTION_SELECT_SCREEN_CSS = """
 ReactionSelectScreen {
     layout: vertical;
@@ -249,6 +264,7 @@ ReactionSelectScreen {
 }
 """
 
+# 通知一覧・詳細画面
 NOTIFICATION_SCREEN_CSS = """
 NotificationScreen {
     layout: vertical;
@@ -307,6 +323,11 @@ NotificationScreen {
 }
 """
 
+# ---------------------------------------------------------------------------
+# モーダル画面用 CSS
+# ---------------------------------------------------------------------------
+
+# 確認ダイアログモーダル
 CONFIRM_MODAL_CSS = """
 ConfirmModal {
     align: center middle;
@@ -337,6 +358,7 @@ ConfirmModal {
 }
 """
 
+# 下書き一覧・選択モーダル
 DRAFTS_MODAL_CSS = """
 DraftsModal {
     align: center middle;
