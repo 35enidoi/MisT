@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import partial
+from typing import ClassVar
 
 from rich.text import Text
 from textual.app import ComposeResult
@@ -29,7 +30,7 @@ from mist.viewmodel.create_note import CreateNoteViewModel
 class DraftsModal(ModalScreen[None]):
     """Displays server-side drafts so the user can load or delete one."""
 
-    BINDINGS = [
+    BINDINGS: ClassVar[list[Binding]] = [
         Binding("escape", "close_modal", "Close", show=False),
     ]
 

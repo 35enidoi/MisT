@@ -7,6 +7,7 @@ notifications, and noteUpdated captures directly into the centralized Stores.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -252,10 +253,8 @@ class StreamingService:
 
         to_remove = self._captured_note_ids - desired
         for nid in to_remove:
-            try:
+            with contextlib.suppress(ValueError):
                 brm.ws_unsubnote(nid)
-            except ValueError:
-                pass
             self._captured_note_ids.discard(nid)
 
         to_add = desired - self._captured_note_ids
@@ -277,10 +276,8 @@ class StreamingService:
 
     def _disconnect_timeline_on(self, brm: BromineLike) -> None:
         if self._timeline_channel_id is not None:
-            try:
+            with contextlib.suppress(ValueError):
                 brm.ws_disconnect(self._timeline_channel_id)
-            except ValueError:
-                pass
             self._timeline_channel_id = None
         self._active_timeline = None
 
@@ -337,10 +334,8 @@ class StreamingService:
                 self._captured_note_ids.discard(note_id)
                 brm = self._brm
                 if brm is not None:
-                    try:
+                    with contextlib.suppress(ValueError):
                         brm.ws_unsubnote(note_id)
-                    except ValueError:
-                        pass
             return
 
         if not isinstance(body, Mapping):

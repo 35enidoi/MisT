@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import logging
 from collections.abc import Callable
-from typing import Any, Generic, TypeVar
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
-T = TypeVar("T")
-EventCallback = Callable[[T], Any]
+type EventCallback[T] = Callable[[T], Any]
 
 
-class EventDispatcher(Generic[T]):
+class EventDispatcher[T]:
     """Lightweight per-instance observer dispatcher with safe unsubscribe."""
 
     def __init__(self) -> None:
@@ -37,10 +37,8 @@ class EventDispatcher(Generic[T]):
 
     def unsubscribe(self, callback: EventCallback[T]) -> None:
         """Remove a listener if currently registered."""
-        try:
+        with contextlib.suppress(ValueError):
             self._listeners.remove(callback)
-        except ValueError:
-            pass
 
     def clear(self) -> None:
         """Remove all registered listeners."""

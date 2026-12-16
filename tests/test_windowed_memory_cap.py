@@ -11,7 +11,7 @@ from mist.model.api import MisskeyApiClient
 from mist.model.app_model import AppModel
 from mist.model.config import ConfigRepository
 from mist.model.domain import Note, Notification, NotificationType, TimelineType, User
-from mist.model.sqlite_store import SqliteDatabase, SqliteNoteStore, SqliteNotificationStore
+from mist.model.sqlite_store import SqliteDatabase, SqliteNoteStore
 from mist.view.tui.app import MistTuiApp
 from mist.viewmodel.notification import (
     DEFAULT_MAX_VISIBLE_NOTIFICATIONS,

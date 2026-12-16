@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Sequence
-from typing import TypeVar
 
 from rich.text import Text
 from textual.app import ComposeResult
@@ -15,7 +14,6 @@ from mist.model.domain import Visibility
 from mist.view.tui.css import NOTE_LIST_ITEM_CSS
 from mist.viewmodel.timeline import NoteViewItem
 
-_TItem = TypeVar("_TItem")
 _ScrollAnchor = tuple[ListItem, float]
 
 
@@ -81,9 +79,8 @@ class ScrollNotifyListView(ListView):
         if new_value > old_value and self.max_scroll_y > 0:
             if self.max_scroll_y - new_value <= 6:
                 self._on_near_bottom()
-        elif new_value < old_value and self._on_near_top is not None:
-            if new_value <= 6:
-                self._on_near_top()
+        elif new_value < old_value and self._on_near_top is not None and new_value <= 6:
+            self._on_near_top()
 
 
 def _capture_scroll_anchor(
@@ -174,13 +171,13 @@ def apply_list_selection(
                 )
 
 
-async def sync_list_view_incremental(
+async def sync_list_view_incremental[TItem](
     list_view: ListView,
-    items: Sequence[_TItem],
+    items: Sequence[TItem],
     new_signatures: tuple[tuple[str, Hashable], ...],
     prev_signatures: tuple[tuple[str, Hashable], ...],
     *,
-    make_widget: Callable[[_TItem], ListItem],
+    make_widget: Callable[[TItem], ListItem],
     selected_index: int | None,
     force_refresh_text: bool = False,
     follow_latest: bool = False,

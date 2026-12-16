@@ -6,6 +6,7 @@ import asyncio
 import time
 from collections.abc import Callable, Hashable
 from functools import partial
+from typing import ClassVar
 
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -43,7 +44,7 @@ from mist.viewmodel.timeline import TimelineViewModel
 class TimelineScreen(Screen[None]):
     """Main timeline screen: scrollable note list + selected note detail & actions."""
 
-    BINDINGS = [
+    BINDINGS: ClassVar[list[Binding]] = [
         Binding("r", "refresh_tl", "Refresh"),
         Binding("m", "load_more", "More", show=False),
         Binding("n", "new_note", "Post"),
@@ -65,7 +66,7 @@ class TimelineScreen(Screen[None]):
         Binding("q", "quit_app", "Quit"),
     ]
 
-    _BINDING_KEYS = {
+    _BINDING_KEYS: ClassVar[dict[str, str]] = {
         "refresh_tl": "binding.refresh",
         "load_more": "binding.load_more",
         "new_note": "binding.new_note",
@@ -253,9 +254,7 @@ class TimelineScreen(Screen[None]):
     )
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        if action in self._AUTH_REQUIRED_ACTIONS and not self._vm.is_logged_in:
-            return False
-        return True
+        return self._vm.is_logged_in or action not in self._AUTH_REQUIRED_ACTIONS
 
     def _render_status_bar(self) -> None:
         account_str = (

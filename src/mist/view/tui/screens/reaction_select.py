@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import partial
+from typing import ClassVar
 
 from rich.text import Text
 from textual.app import ComposeResult
@@ -38,7 +39,7 @@ SEARCH_DEBOUNCE_SECONDS = 0.08
 class ReactionSelectScreen(Screen[None]):
     """Incremental emoji search and reaction deck picker supporting all 3 modes."""
 
-    BINDINGS = [
+    BINDINGS: ClassVar[list[Binding]] = [
         Binding("escape", "go_back", "Back"),
     ]
 

@@ -27,6 +27,9 @@ uv sync
 # TUI 起動
 uv run mist
 
+# Lint チェック（Ruff / PEP 8・最大 127 文字）
+uv run ruff check .
+
 # 全テスト実行（MVVM 境界・i18n キー整合・SQLite・Streaming・Textual Pilot E2E を含む）
 uv run pytest -v
 
@@ -135,4 +138,4 @@ src/mist/
 1. 新しい翻訳キーを追加したら `ja.json` と `en.json` の**両方**に追加する。
 2. 新しい `ErrorCode` を追加したら `ja.json` / `en.json` に `error.<code.value>` を追加する。
 3. Model / ViewModel 変更時は UI 非依存を維持し、ユニットテストを追加する。
-4. 完了前に必ず `uv run pytest -v` を実行し、全テスト通過（警告 0 件）を確認する。
+4. 完了前に必ず `uv run ruff check .` と `uv run pytest -v` を実行し、Lint エラー 0 件・全テスト通過（警告 0 件）を確認する。

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import partial
+from typing import ClassVar
 
 from rich.text import Text
 from textual.app import ComposeResult
@@ -32,12 +33,12 @@ from mist.viewmodel.create_note import CreateNoteViewModel
 class CreateNoteScreen(Screen[None]):
     """Compose screen with drafts, direct-recipient search, CW, visibility, kaomoji, and emojis."""
 
-    BINDINGS = [
+    BINDINGS: ClassVar[list[Binding]] = [
         Binding("escape", "go_back", "Back"),
         Binding("ctrl+s", "submit_note", "Post"),
     ]
 
-    _BINDING_KEYS = {
+    _BINDING_KEYS: ClassVar[dict[str, str]] = {
         "go_back": "binding.back",
         "submit_note": "binding.post",
     }
@@ -330,9 +331,8 @@ class CreateNoteScreen(Screen[None]):
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         idx = event.option_index
-        if event.option_list.id == "direct-search-results":
-            if 0 <= idx < len(self._search_users_rendered):
-                self._vm.add_visible_user(self._search_users_rendered[idx])
+        if event.option_list.id == "direct-search-results" and 0 <= idx < len(self._search_users_rendered):
+            self._vm.add_visible_user(self._search_users_rendered[idx])
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         btn_id = event.button.id or ""

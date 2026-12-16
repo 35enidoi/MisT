@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Literal
+from typing import ClassVar, Literal
 
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -20,7 +20,7 @@ ConfirmOption = tuple[str, str, ButtonVariant]
 class ConfirmModal(ModalScreen[str]):
     """Displays a centered dialog with arbitrary action buttons and Escape cancel."""
 
-    BINDINGS = [
+    BINDINGS: ClassVar[list[Binding]] = [
         Binding("escape", "cancel", "Cancel", show=False),
     ]
 

@@ -232,9 +232,7 @@ class NotificationViewModel(BaseViewModel):
         if not self._has_more_api:
             return False
         oldest_id = self._oldest_raw_id()
-        if oldest_id is None or oldest_id == self._failed_auto_load_until_id:
-            return False
-        return True
+        return oldest_id is not None and oldest_id != self._failed_auto_load_until_id
 
     def should_auto_load_newer(self) -> bool:
         """Return True when viewing past notifications and selection nears the top."""
@@ -413,9 +411,7 @@ class NotificationViewModel(BaseViewModel):
         self._items = [NotificationViewItem.from_notification(n) for n in filtered]
         if not self._items:
             self._selected_id = None
-        elif self._follow_latest:
-            self._selected_id = self._items[0].id
-        elif self._selected_id is None or not any(
+        elif self._follow_latest or self._selected_id is None or not any(
             i.id == self._selected_id for i in self._items
         ):
             self._selected_id = self._items[0].id
@@ -497,12 +493,11 @@ class NotificationViewModel(BaseViewModel):
                         any_changed = True
             if any_changed:
                 self._notify_state_changed("items")
-        elif isinstance(event, NotesDeletedEvent):
-            if event.instance == self._model.current_instance and self._items:
-                tracked = {i.note.note_id for i in self._items if i.note is not None}
-                if any(nid in tracked for nid in event.note_ids):
-                    self._rebuild_items()
-                    self._notify_state_changed("notifications_stream")
+        elif isinstance(event, NotesDeletedEvent) and event.instance == self._model.current_instance and self._items:
+            tracked = {i.note.note_id for i in self._items if i.note is not None}
+            if any(nid in tracked for nid in event.note_ids):
+                self._rebuild_items()
+                self._notify_state_changed("notifications_stream")
 
     def _on_session_event(self, _event: SessionChangedEvent) -> None:
         self._selected_id = None

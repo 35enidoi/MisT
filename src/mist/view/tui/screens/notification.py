@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable, Hashable
+from typing import ClassVar
 
 from rich.text import Text
 from textual.app import ComposeResult
@@ -97,7 +98,7 @@ class _NotificationListItem(ListItem):
 class NotificationScreen(Screen[None]):
     """Notification center with filters, resizable splitter, dividers, and infinite scroll."""
 
-    BINDINGS = [
+    BINDINGS: ClassVar[list[Binding]] = [
         Binding("escape", "go_back", "Back"),
         Binding("r", "refresh_notifications", "Refresh"),
         Binding("j", "cursor_down", "Next", show=False),
@@ -107,7 +108,7 @@ class NotificationScreen(Screen[None]):
         Binding("t", "toggle_follow_latest", "Follow Top", show=False),
     ]
 
-    _BINDING_KEYS = {
+    _BINDING_KEYS: ClassVar[dict[str, str]] = {
         "go_back": "binding.back",
         "refresh_notifications": "binding.refresh",
         "cursor_down": "binding.next",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 from collections.abc import Sequence
@@ -215,10 +216,8 @@ class AppModel:
         self._streaming_restart_task = None
         if restart_task is not None and not restart_task.done():
             restart_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await restart_task
-            except asyncio.CancelledError:
-                pass
         await self.streaming.stop()
 
     def set_streaming_timeline(self, timeline: TimelineType) -> None:

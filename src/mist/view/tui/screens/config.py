@@ -6,6 +6,7 @@ import logging
 import webbrowser
 from collections.abc import Callable
 from functools import partial
+from typing import ClassVar
 
 from rich.text import Text
 from textual.app import ComposeResult
@@ -44,7 +45,7 @@ def _try_open_browser(url: str) -> None:
 class ConfigScreen(Screen[None]):
     """Settings screen: instance info/icon, accounts, reaction deck, language, and TUI theme."""
 
-    BINDINGS = [
+    BINDINGS: ClassVar[list[Binding]] = [
         Binding("escape", "go_back", "Back"),
     ]
 
@@ -502,9 +503,12 @@ class ConfigScreen(Screen[None]):
         elif event.select.id == "sel-theme" and isinstance(event.value, str):
             if event.value != self.app.theme:
                 self._on_theme_changed(event.value)
-        elif event.select.id == "sel-storage" and isinstance(event.value, str):
-            if event.value != self._vm.storage_mode.value:
-                self._vm.set_storage_mode(event.value)
+        elif (
+            event.select.id == "sel-storage"
+            and isinstance(event.value, str)
+            and event.value != self._vm.storage_mode.value
+        ):
+            self._vm.set_storage_mode(event.value)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         btn_id = event.button.id or ""

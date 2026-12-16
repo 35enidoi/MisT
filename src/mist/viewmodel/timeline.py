@@ -301,9 +301,7 @@ class TimelineViewModel(BaseViewModel):
         if not self.can_select_timeline(self._current_timeline):
             return False
         oldest_id = self._items[-1].note_id
-        if self._failed_auto_load_until_id == oldest_id:
-            return False
-        return True
+        return self._failed_auto_load_until_id != oldest_id
 
     def should_auto_load_newer(self) -> bool:
         """Return True when viewing past notes and selection approaches the top of the window."""
@@ -497,9 +495,7 @@ class TimelineViewModel(BaseViewModel):
     def _apply_selection_invariant(self) -> None:
         if not self._items:
             self._selected_note_id = None
-        elif self._follow_latest:
-            self._selected_note_id = self._items[0].note_id
-        elif self._selected_note_id is None or not any(
+        elif self._follow_latest or self._selected_note_id is None or not any(
             i.note_id == self._selected_note_id for i in self._items
         ):
             self._selected_note_id = self._items[0].note_id

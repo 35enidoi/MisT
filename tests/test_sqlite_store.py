@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from typing import Any
 
 import httpx
 import pytest
@@ -39,7 +38,6 @@ from mist.model.sqlite_store import (
 )
 from mist.model.store import (
     NotesDeletedEvent,
-    NotesUpsertedEvent,
     StoreEvent,
     TimelineUpdatedEvent,
 )

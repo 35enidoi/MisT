@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 
 from mist.model.app_model import AppModel, SessionChangedEvent
@@ -105,11 +106,9 @@ class ConfigViewModel(BaseViewModel):
         try:
             await self._model.fetch_instance_meta()
             if include_icon:
-                try:
+                # Icon fetch failure is non-fatal when metadata succeeds.
+                with contextlib.suppress(MistError):
                     await self._model.fetch_instance_icon()
-                except MistError:
-                    # Icon fetch failure is non-fatal when metadata succeeds.
-                    pass
             return True
         except MistError as exc:
             self._notify_exception(exc)
